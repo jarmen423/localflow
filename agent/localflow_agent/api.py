@@ -23,6 +23,11 @@ Key Technologies/APIs:
 """
 
 import base64
+import io
+import wave
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
 import requests
 
 from .config import CONFIG, CLIENT_VERSION, log_info, log_error, log_warning
@@ -87,27 +92,20 @@ def _transcribe_json(audio_bytes: bytes, translate: bool, api_key: str, processi
     return response.json()
 
 
-def _transcribe_audio(audio_bytes: bytes, translate: bool, api_key: str, processing_mode: str) -> dict:
-    """Send audio to the transcription API and return the result.
+class _PayloadTooLarge(Exception):
+    """Raised when the server rejects a single upload with HTTP 413."""
 
-    POSTs raw WAV bytes as multipart/form-data to the hosted transcribe
-    endpoint with the user's API key for BYOK cloud transcription. Sending
-    raw bytes avoids the ~33% base64 inflation that previously caused 413
-    ``Payload Too Large`` errors on Vercel's 4.5 MB body limit for
-    recordings longer than ~1:45.
 
-    Falls back to JSON (base64-encoded) if the multipart request fails
-    with an HTTP error, so the client works with older servers that
-    have not been updated to accept multipart uploads.
+def _is_413(e: requests.exceptions.HTTPError) -> bool:
+    return e.response is not None and e.response.status_code == 413
 
-    Args:
-        audio_bytes: Raw WAV audio data (16kHz mono int16 PCM).
-        translate: Whether to translate non-English audio to English.
-        api_key: User's Groq API key.
-        processing_mode: Where processing occurs.
 
-    Returns:
-        dict: API response with keys success, text, wordCount, mode, processingTime.
+def _transcribe_single(audio_bytes: bytes, translate: bool, api_key: str, processing_mode: str) -> dict:
+    """Upload one WAV blob (multipart first, base64 JSON fallback).
+
+    Raises ``_PayloadTooLarge`` on a 413 so the caller can split the audio
+    further instead of failing the whole dictation. (The JSON fallback is
+    skipped for 413s: base64 is ~33% larger, so it can never fit.)
     """
     try:
         return _transcribe_multipart(audio_bytes, translate, api_key, processing_mode)
@@ -118,11 +116,171 @@ def _transcribe_audio(audio_bytes: bytes, translate: bool, api_key: str, process
         log_error(f"Failed to connect to transcription API: {e}")
         return {"success": False, "error": f"Connection failed: {e}"}
     except requests.exceptions.HTTPError as e:
-        log_warning(f"Multipart upload failed ({e.response.status_code}), falling back to JSON")
-        return _transcribe_json(audio_bytes, translate, api_key, processing_mode)
+        if _is_413(e):
+            raise _PayloadTooLarge() from e
+        status = e.response.status_code if e.response is not None else "?"
+        log_warning(f"Multipart upload failed ({status}), falling back to JSON")
     except Exception as e:
         log_error(f"Transcription request failed: {e}")
         return {"success": False, "error": str(e)}
+
+    try:
+        return _transcribe_json(audio_bytes, translate, api_key, processing_mode)
+    except requests.exceptions.HTTPError as e:
+        if _is_413(e):
+            raise _PayloadTooLarge() from e
+        log_error(f"Transcription request failed: {e}")
+        return {"success": False, "error": str(e)}
+    except Exception as e:
+        log_error(f"Transcription request failed: {e}")
+        return {"success": False, "error": str(e)}
+
+
+# ---------------------------------------------------------------------------
+# Long-audio chunking
+# ---------------------------------------------------------------------------
+
+# The hosted API sits behind Vercel's 4.5 MB request-body limit. 16 kHz mono
+# int16 PCM is 32 KB/s, so ~140 s fits in one request; stay well under that.
+MAX_CHUNK_SECONDS = 90.0
+# Search this far before each nominal cut point for the quietest spot so we
+# don't slice through the middle of a word.
+SPLIT_SEARCH_SECONDS = 8.0
+# Don't keep halving below this length after repeated 413s.
+MIN_CHUNK_SECONDS = 10.0
+MAX_PARALLEL_CHUNKS = 3
+
+
+def _read_wav(audio_bytes: bytes):
+    """Return (params, int16 samples shaped [frames, channels])."""
+    with wave.open(io.BytesIO(audio_bytes), "rb") as w:
+        params = w.getparams()
+        frames = w.readframes(params.nframes)
+    if params.sampwidth != 2:
+        raise ValueError(f"Unsupported WAV sample width: {params.sampwidth}")
+    samples = np.frombuffer(frames, dtype="<i2").reshape(-1, params.nchannels)
+    return params, samples
+
+
+def _write_wav(params, samples: np.ndarray) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(params.nchannels)
+        w.setsampwidth(params.sampwidth)
+        w.setframerate(params.framerate)
+        w.writeframes(np.ascontiguousarray(samples, dtype="<i2").tobytes())
+    return buf.getvalue()
+
+
+def _quietest_frame(samples: np.ndarray, lo: int, hi: int, rate: int) -> int:
+    """Centre index of the lowest-energy ~50 ms window within samples[lo:hi]."""
+    win = max(1, int(rate * 0.05))
+    seg = samples[lo:hi].astype(np.float32).mean(axis=1)
+    if len(seg) <= win:
+        return (lo + hi) // 2
+    energy = np.convolve(seg * seg, np.ones(win, dtype=np.float32), mode="valid")
+    return lo + int(np.argmin(energy)) + win // 2
+
+
+def _split_wav(audio_bytes: bytes, max_seconds: float) -> list:
+    """Split WAV bytes into WAV chunks of at most ``max_seconds`` each,
+    cutting at the quietest moment in the final ``SPLIT_SEARCH_SECONDS``
+    before each limit."""
+    params, samples = _read_wav(audio_bytes)
+    rate = params.framerate
+    total = len(samples)
+    max_len = int(max_seconds * rate)
+    search = min(int(SPLIT_SEARCH_SECONDS * rate), max_len // 4)
+
+    bounds = [0]
+    while total - bounds[-1] > max_len:
+        start = bounds[-1]
+        bounds.append(_quietest_frame(samples, start + max_len - search, start + max_len, rate))
+    bounds.append(total)
+    return [_write_wav(params, samples[a:b]) for a, b in zip(bounds, bounds[1:]) if b > a]
+
+
+def _wav_duration(audio_bytes: bytes) -> float:
+    try:
+        with wave.open(io.BytesIO(audio_bytes), "rb") as w:
+            return w.getnframes() / float(w.getframerate())
+    except Exception:
+        return 0.0
+
+
+def _merge_results(results: list) -> dict:
+    """Combine ordered per-chunk transcription results into one result."""
+    failed = [r for r in results if not r.get("success")]
+    if failed:
+        err = failed[0].get("error") or failed[0].get("details") or "Transcription failed"
+        if len(results) > 1:
+            err = f"{len(failed)}/{len(results)} chunk(s) failed: {err}"
+        return {"success": False, "error": err}
+    text = " ".join(t for t in ((r.get("text") or "").strip() for r in results) if t)
+    merged = dict(results[0])
+    merged.update({
+        "success": True,
+        "text": text,
+        "wordCount": len(text.split()),
+        "processingTime": sum(r.get("processingTime", 0) or 0 for r in results),
+        "chunks": len(results),
+    })
+    return merged
+
+
+def _transcribe_adaptive(audio_bytes: bytes, translate: bool, api_key: str, processing_mode: str) -> dict:
+    """Transcribe one chunk; if the server says 413, halve it and retry."""
+    try:
+        return _transcribe_single(audio_bytes, translate, api_key, processing_mode)
+    except _PayloadTooLarge:
+        duration = _wav_duration(audio_bytes)
+        if duration < MIN_CHUNK_SECONDS * 2:
+            log_error(f"Server rejected a {duration:.0f}s chunk as too large (413)")
+            return {"success": False, "error": "Audio chunk too large for server (413)"}
+        log_warning(f"{duration:.0f}s chunk rejected (413); splitting in half")
+        parts = _split_wav(audio_bytes, duration / 2 + SPLIT_SEARCH_SECONDS / 2)
+        return _merge_results([
+            _transcribe_adaptive(p, translate, api_key, processing_mode) for p in parts
+        ])
+
+
+def _transcribe_audio(audio_bytes: bytes, translate: bool, api_key: str, processing_mode: str) -> dict:
+    """Send audio to the transcription API and return the result.
+
+    POSTs raw WAV bytes as multipart/form-data to the hosted transcribe
+    endpoint (base64 JSON fallback for older servers).
+
+    Recordings of any length are supported: audio longer than
+    ``MAX_CHUNK_SECONDS`` is split at quiet points, the chunks are
+    transcribed in parallel, and the text is joined back in order. If the
+    server still answers 413 for a chunk, that chunk is halved recursively.
+    This keeps every request under Vercel's 4.5 MB body limit.
+
+    Args:
+        audio_bytes: Raw WAV audio data (16kHz mono int16 PCM).
+        translate: Whether to translate non-English audio to English.
+        api_key: User's Groq API key.
+        processing_mode: Where processing occurs.
+
+    Returns:
+        dict: API response with keys success, text, wordCount, mode, processingTime.
+    """
+    duration = _wav_duration(audio_bytes)
+    if duration <= MAX_CHUNK_SECONDS:
+        return _transcribe_adaptive(audio_bytes, translate, api_key, processing_mode)
+
+    try:
+        chunks = _split_wav(audio_bytes, MAX_CHUNK_SECONDS)
+    except Exception as e:
+        log_warning(f"Could not split long recording ({e}); sending as one upload")
+        return _transcribe_adaptive(audio_bytes, translate, api_key, processing_mode)
+
+    log_info(f"Long recording ({duration:.0f}s): transcribing in {len(chunks)} chunks")
+    with ThreadPoolExecutor(max_workers=min(MAX_PARALLEL_CHUNKS, len(chunks))) as pool:
+        results = list(pool.map(
+            lambda c: _transcribe_adaptive(c, translate, api_key, processing_mode), chunks
+        ))
+    return _merge_results(results)
 
 
 # ---------------------------------------------------------------------------
