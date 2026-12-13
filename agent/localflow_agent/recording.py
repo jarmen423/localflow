@@ -28,7 +28,7 @@ import io
 import sys
 import time
 import threading
-from typing import Optional
+from typing import Callable, Optional
 
 import numpy as np
 import sounddevice as sd
@@ -77,23 +77,13 @@ class AudioRecorder:
         True
     """
 
-    def __init__(self) -> None:
-        """Initialize the AudioRecorder with default state.
-
-        Sets up the initial state with empty audio buffers and no active
-        stream. The recorder starts in a non-recording state and requires
-        an explicit start() call to begin capture.
-
-        Key Technologies/APIs:
-            - threading.Lock initialization for thread-safe state management
-
-        Returns:
-            None
-        """
+    def __init__(self, on_level: Optional[Callable[[float], None]] = None) -> None:
+        """Initialize the AudioRecorder with default state."""
         self.recording = False
         self.audio_data: list = []
         self.stream: Optional[sd.InputStream] = None
         self.lock = threading.Lock()
+        self.on_level = on_level
 
     def _audio_callback(self, indata, frames, time_info, status) -> None:
         """SoundDevice callback function for incoming audio data.
@@ -130,8 +120,18 @@ class AudioRecorder:
             log_error(f"Audio status: {status}")
 
         if self.recording:
+            chunk = indata.copy()
             with self.lock:
-                self.audio_data.append(indata.copy())
+                self.audio_data.append(chunk)
+            if self.on_level is not None:
+                try:
+                    samples = chunk.astype(np.float32) / 32768.0
+                    rms = float(np.sqrt(np.mean(samples * samples)))
+                    # Perceptual curve with quiet room noise gate
+                    lvl = min(1.0, max(0.0, (rms - 0.004) * 5.2) ** 0.65)
+                    self.on_level(lvl)
+                except Exception:
+                    pass
 
     def start(self) -> bool:
         """Begin audio recording from the default input device.

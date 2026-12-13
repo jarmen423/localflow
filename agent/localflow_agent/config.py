@@ -161,6 +161,13 @@ class Config:
     # same toggle behavior so a fallback exists if an app hijacks one combo.
     toggle_hotkey: str = os.getenv("LOCALFLOW_TOGGLE_HOTKEY", "alt+.")
     toggle_hotkey_secondary: str = os.getenv("LOCALFLOW_TOGGLE_HOTKEY_2", "ctrl+.")
+    # Highlight-to-TTS & precision playback controls (1-second seeking + hover pill timeline).
+    tts_hotkey: str = os.getenv("LOCALFLOW_TTS_HOTKEY", "alt+r")
+    tts_pause_hotkey: str = os.getenv("LOCALFLOW_TTS_PAUSE_HOTKEY", "alt+p")
+    tts_back_hotkey: str = os.getenv("LOCALFLOW_TTS_BACK_HOTKEY", "alt+[")
+    tts_forward_hotkey: str = os.getenv("LOCALFLOW_TTS_FORWARD_HOTKEY", "alt+]")
+    tts_skip_hotkey: str = os.getenv("LOCALFLOW_TTS_SKIP_HOTKEY", "alt+x")
+    tts_seek_step_seconds: float = _env_float("LOCALFLOW_TTS_SEEK_STEP", 1.0)
     mode: str = os.getenv(
         "LOCALFLOW_MODE", "developer"
     )

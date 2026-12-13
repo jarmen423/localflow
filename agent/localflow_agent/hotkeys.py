@@ -425,6 +425,13 @@ def setup_hotkey_listener(agent) -> object:
                     lambda target=agent.selection_format_default_target: _on_selection_hotkey(agent, target)
                 )
 
+    # Register Highlight-to-TTS & precision playback control hotkeys
+    _register_combo(hotkeys, getattr(agent, "tts_hotkey", "alt+r"), lambda: _on_tts_read_selection(agent))
+    _register_combo(hotkeys, getattr(agent, "tts_pause_hotkey", "alt+p"), lambda: _on_tts_control(agent, "pause"))
+    _register_combo(hotkeys, getattr(agent, "tts_back_hotkey", "alt+["), lambda: _on_tts_control(agent, "back"))
+    _register_combo(hotkeys, getattr(agent, "tts_forward_hotkey", "alt+]"), lambda: _on_tts_control(agent, "forward"))
+    _register_combo(hotkeys, getattr(agent, "tts_skip_hotkey", "alt+x"), lambda: _on_tts_control(agent, "skip"))
+
     log_info(f"Registering recording hotkeys: {list(hotkeys.keys())}")
     # InjectedAwareHotKeys (not pynput GlobalHotKeys): accepts Logi Options+
     # and AutoHotkey synthetic keystrokes. See class docstring for why.
@@ -565,3 +572,62 @@ def _on_selection_hotkey(agent, format_target: str) -> None:
     _release_stuck_modifiers()
     import threading
     threading.Thread(target=agent.format_selected_text, args=(format_target,), daemon=True).start()
+
+
+def _register_combo(hotkeys: Dict[str, Callable[[], None]], combo_str: str, callback: Callable[[], None]) -> None:
+    """Register a simple modifier+key combo (alt/ctrl/ctrl+alt/ctrl+shift) without overwriting existing bindings."""
+    if not combo_str:
+        return
+    parts = [p.strip().lower() for p in combo_str.replace("+", " ").split() if p.strip()]
+    if len(parts) < 2:
+        return
+    key_token = parts[-1]
+    if len(key_token) > 1 and not key_token.startswith("<"):
+        key_token = f"<{key_token}>"
+    mods = parts[:-1]
+
+    mod_variants = {
+        "alt": ["<alt_l>", "<alt_r>", "<alt_gr>"],
+        "ctrl": ["<ctrl_l>", "<ctrl_r>"],
+        "control": ["<ctrl_l>", "<ctrl_r>"],
+        "shift": ["<shift_l>", "<shift_r>"],
+    }
+
+    combos = [""]
+    for m in mods:
+        options = mod_variants.get(m)
+        if not options:
+            return
+        combos = [f"{prefix}+{opt}" if prefix else opt for prefix in combos for opt in options]
+
+    for prefix in combos:
+        full = f"{prefix}+{key_token}"
+        if full in hotkeys:
+            log_warning(f"TTS hotkey '{combo_str}' collides with existing combo ({full}); skipping")
+            continue
+        hotkeys[full] = callback
+
+
+def _on_tts_read_selection(agent) -> None:
+    """Grab highlighted text anywhere on desktop and speak it via the TTS pill pipeline."""
+    if agent.recorder.is_recording() or agent.pasting_in_progress:
+        return
+    _release_stuck_modifiers()
+    import threading
+    threading.Thread(target=agent.read_selected_text, daemon=True).start()
+
+
+def _on_tts_control(agent, action: str) -> None:
+    """Precise playback controls: pause/resume, seek +-1s, or skip."""
+    player = getattr(agent, "tts_player", None)
+    if player is None:
+        return
+    step = float(getattr(agent, "tts_seek_step_seconds", 1.0) or 1.0)
+    if action == "pause":
+        player.toggle_pause()
+    elif action == "back":
+        player.seek_relative(-step)
+    elif action == "forward":
+        player.seek_relative(step)
+    elif action == "skip":
+        player.stop()

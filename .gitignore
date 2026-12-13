@@ -77,3 +77,7 @@ localflow.db
 localflow.db-shm
 localflow.db-wal
 
+# Rust GPU pill build artifacts
+pill/target/
+
+

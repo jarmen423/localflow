@@ -87,6 +87,9 @@ from .config import (
 )
 from .recording import AudioRecorder, PasteHandler
 from .recording_overlay import RecordingOverlay
+from .pill_client import PillOverlay, find_pill_binary
+from .tts_player import TtsPlayer
+from .pill_customizer import run_color_picker
 from .api import process_audio_bytes, _format_text
 from .hotkeys import setup_hotkey_listener
 from .recovery import (
@@ -164,9 +167,11 @@ class LocalFlowAgent:
         Returns:
             None
         """
-        self.recorder = AudioRecorder()
+        self.overlay = PillOverlay(fallback_overlay=RecordingOverlay())
+        self.tts_player = TtsPlayer(self.overlay)
+        self.overlay.set_action_handler(self.tts_player.handle_pill_action)
+        self.recorder = AudioRecorder(on_level=self.overlay.send_level)
         self.paste_handler = PasteHandler(self)
-        self.overlay = RecordingOverlay()
         self.api_key = CONFIG.api_key
         self.mode = CONFIG.mode
         self.processing_mode = CONFIG.processing_mode
@@ -193,6 +198,28 @@ class LocalFlowAgent:
         )
         self.toggle_hotkey_secondary = _string_setting(
             config_data, "toggle_hotkey_secondary", "LOCALFLOW_TOGGLE_HOTKEY_2", CONFIG.toggle_hotkey_secondary
+        )
+        self.tts_hotkey = _string_setting(config_data, "tts_hotkey", "LOCALFLOW_TTS_HOTKEY", CONFIG.tts_hotkey)
+        self.tts_pause_hotkey = _string_setting(
+            config_data, "tts_pause_hotkey", "LOCALFLOW_TTS_PAUSE_HOTKEY", CONFIG.tts_pause_hotkey
+        )
+        self.tts_back_hotkey = _string_setting(
+            config_data, "tts_back_hotkey", "LOCALFLOW_TTS_BACK_HOTKEY", CONFIG.tts_back_hotkey
+        )
+        self.tts_forward_hotkey = _string_setting(
+            config_data, "tts_forward_hotkey", "LOCALFLOW_TTS_FORWARD_HOTKEY", CONFIG.tts_forward_hotkey
+        )
+        self.tts_skip_hotkey = _string_setting(
+            config_data, "tts_skip_hotkey", "LOCALFLOW_TTS_SKIP_HOTKEY", CONFIG.tts_skip_hotkey
+        )
+        self.tts_seek_step_seconds = max(
+            0.25,
+            _float_setting(
+                config_data,
+                "tts_seek_step_seconds",
+                "LOCALFLOW_TTS_SEEK_STEP",
+                CONFIG.tts_seek_step_seconds,
+            ),
         )
         self.selection_format_default_target = CONFIG.selection_format_default_target
         self.selection_formatter_enabled = CONFIG.selection_formatter_enabled
@@ -292,7 +319,7 @@ class LocalFlowAgent:
             None
         """
         if self.recorder.start():
-            self.overlay.show()
+            self.overlay.show(translating=translate_mode)
             # Mute system audio to prevent background sources from interfering with mic
             self.audio_controller.mute_for_recording()
             # Record the trigger so on_release only auto-stops hold sessions.
@@ -330,7 +357,6 @@ class LocalFlowAgent:
         # clearing first means any later session sets its own source cleanly.
         self.recording_source = None
 
-        self.overlay.hide()
         # Restore previous system audio state (unmute if we muted it)
         self.audio_controller.restore_after_recording()
 
@@ -344,11 +370,17 @@ class LocalFlowAgent:
             effective_mode = self.mode
 
         if not audio_bytes:
+            self.overlay.hide()
             log_warning("No audio captured")
             self.format_mode_active = False
             self.translate_mode_active = False
             self.agent_mode_active = False
             return
+
+        if hasattr(self.overlay, "set_state"):
+            self.overlay.set_state("transcribing")
+        else:
+            self.overlay.hide()
 
         failed_recording_path = _save_failed_recording_candidate(
             audio_bytes,
@@ -402,6 +434,10 @@ class LocalFlowAgent:
         final_text = result["text"]
         if final_text:
             self.paste_handler.paste_text(final_text)
+            if hasattr(self.overlay, "set_state"):
+                self.overlay.set_state("done", duration_ms=650)
+            else:
+                self.overlay.hide()
             # Retain the returned text (NOT the audio) so a non-API loss can be
             # recovered later from the Recovery Console by copying saved text
             # without a new API call. The failed-recovery WAV candidate was
@@ -416,6 +452,7 @@ class LocalFlowAgent:
                 self.history_retention_hours,
             )
         else:
+            self.overlay.hide()
             log_warning("Final text is empty, skipping paste")
 
         self.format_mode_active = False
@@ -453,6 +490,26 @@ class LocalFlowAgent:
             threading.Thread(target=hide_after_delay, daemon=True).start()
         except Exception as e:
             log_debug(f"Overlay notification failed: {e}")
+
+    # ------------------------------------------------------------------
+    # Highlight-to-TTS (Read highlighted text aloud via pill)
+    # ------------------------------------------------------------------
+
+    def read_selected_text(self, raw: bool = False) -> bool:
+        """Copy highlighted text anywhere on desktop and speak it through the TTS pipeline."""
+        try:
+            selected_text = self.paste_handler.copy_selection().strip()
+            if not selected_text:
+                log_warning("No selected text found to read aloud")
+                self.overlay.show_status("No selection", bg_color="#7a5a20", duration=1.0)
+                return False
+            log_info(f"Reading highlighted text ({len(selected_text)} chars)")
+            self.tts_player.speak_text(selected_text, raw=raw, source_label="Selected text")
+            return True
+        except Exception as exc:
+            log_error(f"Failed to read selected text: {exc}")
+            self.overlay.show_status("TTS failed", bg_color="#7a2e2e")
+            return False
 
     # ------------------------------------------------------------------
     # Selected-text formatting
@@ -571,6 +628,11 @@ class LocalFlowAgent:
         log_info(f"Hotkey (selection format): {self.selection_format_hotkey}")
         log_info(f"Hotkey (toggle primary): {self.toggle_hotkey}")
         log_info(f"Hotkey (toggle secondary): {self.toggle_hotkey_secondary}")
+        log_info(
+            f"Hotkeys (TTS): read={self.tts_hotkey}  pause={self.tts_pause_hotkey}  "
+            f"seek={self.tts_back_hotkey}/{self.tts_forward_hotkey} (±{self.tts_seek_step_seconds:g}s)  "
+            f"skip={self.tts_skip_hotkey}"
+        )
         log_info(f"Mode: {self.mode}")
         log_info(f"Processing: {self.processing_mode}")
         if self.save_failed_recordings:
@@ -605,6 +667,9 @@ class LocalFlowAgent:
         finally:
             self.running = False
             listener.stop()
+            self.tts_player.stop(hide_pill=False)
+            if hasattr(self.overlay, "stop"):
+                self.overlay.stop()
             log_info("Agent stopped")
 
 
@@ -1212,7 +1277,36 @@ def main() -> None:
         help="Run the wake-word / clap listener (hands-free dictation activation). "
              "Configure phrases and toggles via ~/.localflow/config.json or `localflow-agent --setup`.",
     )
+    parser.add_argument(
+        "--color-picker",
+        "--pill-colors",
+        dest="color_picker",
+        action="store_true",
+        help="Open the local HTML pill color & chord customizer (saves to ~/.localflow/pill-theme.json and updates the live pill).",
+    )
+    parser.add_argument(
+        "--read-selection",
+        action="store_true",
+        help="Read the currently highlighted text aloud through the TTS pipeline and exit.",
+    )
+    parser.add_argument(
+        "--pill-demo",
+        action="store_true",
+        help="Launch the native GPU shader pill in demo mode cycling through states (hover during TTS to test the timeline scrubber).",
+    )
     args = parser.parse_args()
+
+    if args.color_picker:
+        run_color_picker(open_browser=not args.no_open)
+        sys.exit(0)
+
+    if args.pill_demo:
+        pill_bin = find_pill_binary()
+        if not pill_bin:
+            print("localflow-pill binary not found. Build it with: cd pill && cargo build --release")
+            sys.exit(1)
+        subprocess.run([str(pill_bin), "--demo"], check=False)
+        sys.exit(0)
 
     if args.stop:
         _stop_background_agent()
@@ -1289,6 +1383,16 @@ def main() -> None:
             )
         _print_retry_result(result)
         sys.exit(0 if result.get("success") else 1)
+
+    if args.read_selection:
+        ok = agent.read_selected_text()
+        if ok:
+            # Wait for background synthesis + playback to complete before exiting.
+            time.sleep(0.4)
+            while agent.tts_player.is_active or agent.overlay._last_state in ("refining", "speaking", "paused"):
+                time.sleep(0.15)
+        agent.overlay.stop()
+        sys.exit(0 if ok else 1)
 
     if args.format_selection:
         target = args.format_target
