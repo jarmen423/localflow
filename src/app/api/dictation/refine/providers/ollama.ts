@@ -2,24 +2,9 @@
  * @fileoverview Ollama refinement provider (local/networked).
  */
 
-import {
-  OLLAMA_URL,
-  OLLAMA_MODEL,
-  OLLAMA_TEMPERATURE,
-  SYSTEM_PROMPTS,
-  TRANSLATION_INSTRUCTION,
-  RefinementMode,
-} from "../prompts";
+import { OLLAMA_URL, OLLAMA_MODEL, OLLAMA_TEMPERATURE } from "../prompts";
 
-export async function refineOllama(
-  text: string,
-  mode: Exclude<RefinementMode, "raw" | "outline">,
-  translated: boolean = false
-): Promise<string> {
-  const systemPrompt = SYSTEM_PROMPTS[mode].replace(
-    "{TRANSLATION_HINT}",
-    translated ? TRANSLATION_INSTRUCTION : ""
-  );
+export async function refineOllama(systemPrompt: string, text: string): Promise<string> {
 
   console.log(`[Refine] Calling Ollama at ${OLLAMA_URL} with model ${OLLAMA_MODEL}`);
   console.log(`[Refine] Input text (${text.length} chars): "${text.substring(0, 100)}..."`);
@@ -44,7 +29,7 @@ export async function refineOllama(
       options: {
         temperature: OLLAMA_TEMPERATURE,
         top_p: 0.9,
-        num_predict: 500,
+        num_predict: 4000,
       },
     };
 

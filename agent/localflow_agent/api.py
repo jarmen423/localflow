@@ -287,38 +287,138 @@ def _transcribe_audio(audio_bytes: bytes, translate: bool, api_key: str, process
 # Refinement helpers
 # ---------------------------------------------------------------------------
 
-def _refine_text(text: str, mode: str, processing_mode: str, translate: bool = False) -> dict:
-    """Send text to the refinement API and return the result.
+# Each refine request carries at most this much text. Keeps both the
+# server's 10k-char input cap and the LLM's output-token budget comfortably
+# satisfied however long the dictation is.
+MAX_REFINE_CHARS = 3000
+REFINE_PROVIDERS = ("groq", "cerebras", "ollama")
 
-    Args:
-        text: The raw transcribed text to refine.
-        mode: The refinement mode (developer, concise, professional, outline, cleanup).
-        processing_mode: Where processing occurs.
-        translate: Whether the text was translated.
 
-    Returns:
-        dict: API response with keys success, refinedText, etc.
-    """
+def _split_text(text: str, max_chars: int = MAX_REFINE_CHARS) -> list:
+    """Split text into pieces of <= max_chars, preferring paragraph, then
+    sentence, then word boundaries."""
+    import re
+
+    text = text.strip()
+    if len(text) <= max_chars:
+        return [text] if text else []
+
+    units = []
+    for para in re.split(r"\n\s*\n", text):
+        units.extend(s for s in re.split(r"(?<=[.!?])\s+", para.strip()) if s)
+        units.append("\n\n")
+    units = units[:-1]
+
+    pieces, current = [], ""
+    for unit in units:
+        if unit == "\n\n":
+            if current:
+                current += "\n\n"
+            continue
+        while len(unit) > max_chars:  # a single very long "sentence"
+            cut = unit.rfind(" ", 0, max_chars)
+            cut = cut if cut > 0 else max_chars
+            if current.strip():
+                pieces.append(current.strip())
+                current = ""
+            pieces.append(unit[:cut].strip())
+            unit = unit[cut:].strip()
+        candidate = f"{current} {unit}" if current and not current.endswith("\n\n") else current + unit
+        if len(candidate) > max_chars and current.strip():
+            pieces.append(current.strip())
+            current = unit
+        else:
+            current = candidate
+    if current.strip():
+        pieces.append(current.strip())
+    return pieces
+
+
+def _refine_settings() -> tuple:
+    """Return (provider, cerebras_key), honouring env > config.json > default."""
+    from .config import _load_config_file, _string_setting
+
+    cfg = _load_config_file()
+    provider = _string_setting(cfg, "refine_provider", "LOCALFLOW_REFINE_PROVIDER", CONFIG.refine_provider).strip().lower()
+    if provider not in REFINE_PROVIDERS:
+        log_warning(f"Unknown refine provider {provider!r}; using groq (choices: {', '.join(REFINE_PROVIDERS)})")
+        provider = "groq"
+    cerebras_key = CONFIG.cerebras_api_key or str(cfg.get("cerebras_api_key", "") or "")
+    return provider, cerebras_key
+
+
+def _refine_one(text: str, mode: str, processing_mode: str, translate: bool, api_key: str) -> dict:
+    """POST a single (<= MAX_REFINE_CHARS) piece of text to /refine."""
+    provider, cerebras_key = _refine_settings()
+    payload = {
+        "text": text,
+        "mode": mode,
+        "processingMode": processing_mode,
+        "translated": translate,
+        # BYOK: refine with the user's own keys, never the server operator's.
+        "apiKey": api_key,
+    }
+    if cerebras_key:
+        payload["cerebrasApiKey"] = cerebras_key
+    # Outline (Alt+M) keeps its dedicated Cerebras routing; everything else
+    # uses the configured provider.
+    if mode != "outline":
+        payload["refineProvider"] = provider
+
     try:
         response = requests.post(
             _get_refine_endpoint(),
-            json={
-                "text": text,
-                "mode": mode,
-                "processingMode": processing_mode,
-                "translated": translate,
-            },
+            json=payload,
             timeout=45,
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "X-Client-Version": CLIENT_VERSION},
         )
-        response.raise_for_status()
-        return response.json()
     except requests.exceptions.Timeout:
         log_error("Refinement request timed out (45s)")
         return {"success": False, "error": "Refinement timed out"}
     except Exception as e:
         log_error(f"Refinement request failed: {e}")
         return {"success": False, "error": str(e)}
+
+    try:
+        body = response.json()
+    except ValueError:
+        body = {}
+    if not response.ok or not body.get("success"):
+        error = body.get("details") or body.get("error") or f"HTTP {response.status_code}"
+        log_error(f"Refinement failed ({provider if mode != 'outline' else 'outline'}): {error}")
+        return {"success": False, "error": error}
+    return body
+
+
+def _refine_text(text: str, mode: str, processing_mode: str, translate: bool = False, api_key: str = "") -> dict:
+    """Refine text via the API, splitting long transcripts into pieces.
+
+    Args:
+        text: The raw transcribed text to refine.
+        mode: The refinement mode (developer, concise, professional, outline, cleanup).
+        processing_mode: Where processing occurs.
+        translate: Whether the text was translated.
+        api_key: User's Groq API key (BYOK).
+
+    Returns:
+        dict: API response with keys success, refinedText, etc.
+    """
+    pieces = _split_text(text)
+    if len(pieces) <= 1:
+        return _refine_one(text, mode, processing_mode, translate, api_key)
+
+    log_info(f"Long transcript ({len(text)} chars): refining in {len(pieces)} pieces")
+    with ThreadPoolExecutor(max_workers=min(MAX_PARALLEL_CHUNKS, len(pieces))) as pool:
+        results = list(pool.map(
+            lambda p: _refine_one(p, mode, processing_mode, translate, api_key), pieces
+        ))
+    failed = [r for r in results if not r.get("success")]
+    if failed:
+        return {"success": False, "error": f"{len(failed)}/{len(results)} piece(s) failed: {failed[0].get('error')}"}
+    joiner = "\n\n" if mode == "outline" else " "
+    merged = dict(results[0])
+    merged["refinedText"] = joiner.join(r.get("refinedText", "").strip() for r in results)
+    return merged
 
 
 def _agent_query(text: str, ghost: bool = False) -> dict:
@@ -393,16 +493,16 @@ def _agent_query(text: str, ghost: bool = False) -> dict:
 
 def _format_text(text: str, format_target: str, processing_mode: str) -> str:
     """Send text to the formatting API and return the formatted result."""
-    response = requests.post(
-        _get_refine_endpoint(),
-        json={
-            "text": text,
-            "operation": "text_format",
-            "formatTarget": format_target,
-            "processingMode": processing_mode,
-        },
-        timeout=45,
-    )
+    payload = {
+        "text": text,
+        "operation": "text_format",
+        "formatTarget": format_target,
+        "processingMode": processing_mode,
+    }
+    _, cerebras_key = _refine_settings()
+    if cerebras_key:
+        payload["cerebrasApiKey"] = cerebras_key
+    response = requests.post(_get_refine_endpoint(), json=payload, timeout=45)
     payload = response.json()
     if not response.ok or not payload.get("success"):
         raise RuntimeError(payload.get("details") or payload.get("error") or "Formatting failed")
@@ -492,7 +592,7 @@ def process_audio_bytes(
         else:
             log_info("Agent-mode retry: transcribing only (use --retry-agent-query to replay the web-search answer)")
     elif mode != "raw":
-        refine_result = _refine_text(raw_text, mode, processing_mode, translate)
+        refine_result = _refine_text(raw_text, mode, processing_mode, translate, api_key)
         if refine_result.get("success"):
             final_text = refine_result.get("refinedText", raw_text)
             log_info(f"Refined text: {len(final_text)} chars")

@@ -278,6 +278,9 @@ export default function LocalFlowPage() {
             mode: settings.refinementMode,
             processingMode: settings.processingMode,
             translated: settings.translate,
+            refineProvider: settings.refineProvider || "groq",
+            apiKey: settings.apiKey,
+            cerebrasApiKey: settings.cerebrasApiKey || undefined,
           }),
         });
 
@@ -545,6 +548,35 @@ export default function LocalFlowPage() {
                       </a>
                       . Stored locally in your browser.
                     </p>
+                  </div>
+
+                  {/* Refinement Provider */}
+                  <div className="space-y-2">
+                    <Label>Refinement Provider</Label>
+                    <Select
+                      value={settings.refineProvider || "groq"}
+                      onValueChange={(value: "groq" | "cerebras" | "ollama") =>
+                        updateSettings({ refineProvider: value })
+                      }
+                    >
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="groq">Groq (uses your Groq key)</SelectItem>
+                        <SelectItem value="cerebras">Cerebras (fastest, needs a Cerebras key)</SelectItem>
+                        <SelectItem value="ollama">Ollama (self-hosted)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    {settings.refineProvider === "cerebras" && (
+                      <Input
+                        type="password"
+                        placeholder="Cerebras API key (csk-...)"
+                        value={settings.cerebrasApiKey || ""}
+                        onChange={(e) => updateSettings({ cerebrasApiKey: e.target.value })}
+                        className="font-mono text-sm"
+                      />
+                    )}
                   </div>
 
                   {/* Refinement Mode */}

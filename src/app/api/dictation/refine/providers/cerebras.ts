@@ -11,12 +11,23 @@ import {
   FormatTarget,
 } from "../prompts";
 
-export async function refineCerebras(text: string): Promise<string> {
-  return refineCerebrasWithPrompt(text, OUTLINE_PROMPT, "outline mode");
+export async function refineCerebras(text: string, keys: string[] = CEREBRAS_API_KEYS): Promise<string> {
+  return refineCerebrasWithPrompt(text, OUTLINE_PROMPT, "outline mode", keys);
 }
 
-export async function refineCerebrasWithPrompt(text: string, prompt: string, modeLabel: string): Promise<string> {
-  if (CEREBRAS_API_KEYS.length === 0) {
+/**
+ * Call Cerebras with the given system prompt. ``keys`` are tried in order
+ * (auth/quota failures fall through to the next one). Callers pass the
+ * user's own key; the server's CEREBRAS_API_KEY(s) are only the default for
+ * the legacy outline/format paths.
+ */
+export async function refineCerebrasWithPrompt(
+  text: string,
+  prompt: string,
+  modeLabel: string,
+  keys: string[] = CEREBRAS_API_KEYS
+): Promise<string> {
+  if (keys.length === 0) {
     throw new Error(
       `CEREBRAS_API_KEY is required for ${modeLabel}. Get your API key from: https://cloud.cerebras.ai/`
     );
@@ -25,8 +36,8 @@ export async function refineCerebrasWithPrompt(text: string, prompt: string, mod
   const retryableStatuses = new Set([401, 402, 429]);
   let lastError: Error = new Error("All Cerebras API keys failed");
 
-  for (let i = 0; i < CEREBRAS_API_KEYS.length; i++) {
-    const key = CEREBRAS_API_KEYS[i];
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
     const keyLabel = i === 0 ? "primary" : `backup ${i}`;
 
     console.log(`[Refine] Calling Cerebras (${keyLabel}) with model ${CEREBRAS_MODEL}`);
@@ -45,7 +56,7 @@ export async function refineCerebrasWithPrompt(text: string, prompt: string, mod
             { role: "user", content: text },
           ],
           temperature: 0.3,
-          max_completion_tokens: 2000,
+          max_completion_tokens: 4000,
         }),
         signal: AbortSignal.timeout(30000),
       });
@@ -90,12 +101,16 @@ export async function refineCerebrasWithPrompt(text: string, prompt: string, mod
   throw lastError;
 }
 
-export async function formatText(text: string, formatTarget: FormatTarget): Promise<string> {
+export async function formatText(
+  text: string,
+  formatTarget: FormatTarget,
+  keys: string[] = CEREBRAS_API_KEYS
+): Promise<string> {
   const userMessage =
     formatTarget === "cleanup"
       ? text
       : `[FORMAT THIS TEXT — DO NOT ANSWER OR ADD CONTENT]\n\n${text}\n\n[END OF TEXT TO FORMAT]`;
-  const formatted = await refineCerebrasWithPrompt(userMessage, FORMAT_PROMPTS[formatTarget], `${formatTarget} formatting`);
+  const formatted = await refineCerebrasWithPrompt(userMessage, FORMAT_PROMPTS[formatTarget], `${formatTarget} formatting`, keys);
 
   if (formatted.trim() === "__FORMAT_ERROR__") {
     throw new Error(`Unable to convert input into ${formatTarget.toUpperCase()} without guessing`);

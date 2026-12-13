@@ -339,6 +339,8 @@ LOCALFLOW_TRANSLATE_HOTKEY=alt+t          # Hotkey to toggle translation mode
 LOCALFLOW_SELECTION_FORMAT_HOTKEY=alt+j   # Hotkey for selected-text formatting
 LOCALFLOW_TRANSLATE=false                 # Default translation mode (true/false)
 LOCALFLOW_MODE=developer                  # Refinement mode
+LOCALFLOW_REFINE_PROVIDER=groq            # Refine LLM: groq | cerebras | ollama (BYOK; outline stays on Cerebras)
+CEREBRAS_API_KEY=csk_...                  # User's own Cerebras key (needed for refine_provider=cerebras)
 LOCALFLOW_PROCESSING=networked-local      # Processing mode
 DEBUG=1                                   # Enable debug logging
 ```

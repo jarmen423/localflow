@@ -1,9 +1,10 @@
 /**
  * @fileoverview LocalFlow Refinement API Route - LLM Text Processing
  *
- * This module provides the API endpoint for text refinement using LLMs,
- * supporting multiple processing modes (cloud, networked-local, local) and
- * refinement styles (developer, concise, professional, raw, outline, cleanup).
+ * This module provides the API endpoint for text refinement using LLMs.
+ * The LLM provider (groq, cerebras, ollama) is chosen per request via
+ * ``refineProvider``; cloud providers use the caller's own API key (BYOK),
+ * so the server never spends its operator's Groq quota on user traffic.
  *
  * POST /api/dictation/refine - Process text and return refined version
  *
@@ -13,16 +14,21 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   PROCESSING_MODE,
-  ZAI_API_KEY,
+  CEREBRAS_API_KEYS,
+  OUTLINE_PROMPT,
+  SYSTEM_PROMPTS,
+  TRANSLATION_INSTRUCTION,
+  REFINE_PROVIDERS,
   RefineRequest,
   RefineResponse,
   RefinementMode,
   RefineOperation,
+  RefineProvider,
   FormatTarget,
 } from "./prompts";
-import { refineCloud } from "./providers/groq";
+import { refineGroq } from "./providers/groq";
 import { refineOllama } from "./providers/ollama";
-import { refineCerebras, formatText } from "./providers/cerebras";
+import { refineCerebrasWithPrompt, formatText } from "./providers/cerebras";
 
 // ============================================
 // Utilities
@@ -60,6 +66,16 @@ function validateRequest(data: unknown): data is RefineRequest {
     throw new Error("Invalid processing mode");
   }
 
+  if (req.refineProvider && !REFINE_PROVIDERS.includes(req.refineProvider as RefineProvider)) {
+    throw new Error(`Invalid refine provider (expected one of: ${REFINE_PROVIDERS.join(", ")})`);
+  }
+
+  for (const field of ["apiKey", "cerebrasApiKey"]) {
+    if (req[field] !== undefined && typeof req[field] !== "string") {
+      throw new Error(`Invalid ${field} (must be a string)`);
+    }
+  }
+
   if (req.translated !== undefined && typeof req.translated !== "boolean") {
     throw new Error("Invalid translated value (must be boolean)");
   }
@@ -67,18 +83,68 @@ function validateRequest(data: unknown): data is RefineRequest {
   return true;
 }
 
-function getEffectiveMode(requestedMode?: string): "cloud" | "networked-local" | "local" {
-  const mode = requestedMode || PROCESSING_MODE;
+function requestedProcessingMode(requestedMode?: string): "cloud" | "networked-local" | "local" {
+  return (requestedMode || PROCESSING_MODE) as "cloud" | "networked-local" | "local";
+}
 
-  if (mode === "cloud") {
-    if (!ZAI_API_KEY) {
-      console.warn("[Refine] Cloud mode requested but GROQ_API_KEY not set, falling back to networked-local");
-      return "networked-local";
-    }
-    return "cloud";
+/**
+ * Pick the LLM provider. An explicit ``refineProvider`` always wins; older
+ * clients that don't send one keep the previous routing (outline/format on
+ * Cerebras, cloud on Groq, otherwise Ollama). There is deliberately no
+ * silent fallback between providers: a missing key is reported as an error
+ * instead of quietly retrying against an Ollama that isn't running.
+ */
+function resolveProvider(
+  body: RefineRequest,
+  operation: RefineOperation,
+  refinementMode: RefinementMode
+): RefineProvider {
+  if (body.refineProvider) return body.refineProvider;
+  if (operation === "text_format" || refinementMode === "outline") return "cerebras";
+  return requestedProcessingMode(body.processingMode) === "cloud" ? "groq" : "ollama";
+}
+
+/**
+ * Cerebras keys to try: the caller's own key first. The server's keys are
+ * only used for the legacy outline/format features they were provisioned
+ * for, never for ordinary dictation refinement.
+ */
+function cerebrasKeys(body: RefineRequest, allowServerKeys: boolean): string[] {
+  const keys = body.cerebrasApiKey ? [body.cerebrasApiKey] : [];
+  return allowServerKeys ? [...keys, ...CEREBRAS_API_KEYS] : keys;
+}
+
+function systemPromptFor(mode: Exclude<RefinementMode, "raw">, translated: boolean): string {
+  if (mode === "outline") return OUTLINE_PROMPT;
+  return SYSTEM_PROMPTS[mode].replace("{TRANSLATION_HINT}", translated ? TRANSLATION_INSTRUCTION : "");
+}
+
+function userMessageFor(mode: Exclude<RefinementMode, "raw">, text: string): string {
+  return mode === "outline" ? text : `Raw transcript:\n${text}\n\nCleaned text:`;
+}
+
+async function runProvider(
+  provider: RefineProvider,
+  body: RefineRequest,
+  mode: Exclude<RefinementMode, "raw">,
+  translated: boolean
+): Promise<string> {
+  const systemPrompt = systemPromptFor(mode, translated);
+  const userMessage = userMessageFor(mode, body.text);
+
+  switch (provider) {
+    case "groq":
+      return refineGroq(systemPrompt, userMessage, body.apiKey || "");
+    case "cerebras":
+      return refineCerebrasWithPrompt(
+        userMessage,
+        systemPrompt,
+        `${mode} refinement`,
+        cerebrasKeys(body, mode === "outline")
+      );
+    case "ollama":
+      return refineOllama(systemPrompt, userMessage);
   }
-
-  return mode as "networked-local" | "local";
 }
 
 // ============================================
@@ -86,8 +152,11 @@ function getEffectiveMode(requestedMode?: string): "cloud" | "networked-local" |
 // ============================================
 
 export async function POST(request: NextRequest): Promise<NextResponse<RefineResponse>> {
+  let processingMode = requestedProcessingMode();
+
   try {
     const body = await request.json();
+    processingMode = requestedProcessingMode(body?.processingMode);
 
     if (!validateRequest(body)) {
       return NextResponse.json(
@@ -95,20 +164,20 @@ export async function POST(request: NextRequest): Promise<NextResponse<RefineRes
           success: false,
           error: "Invalid request",
           details: "Text is required",
-          processingMode: getEffectiveMode(body.processingMode),
+          processingMode,
         },
         { status: 400 }
       );
     }
 
     const operation: RefineOperation = body.operation || "dictation_refine";
-    const refinementMode = body.mode || "developer";
+    const refinementMode: RefinementMode = body.mode || "developer";
     const formatTarget: FormatTarget = body.formatTarget || "markdown";
-    const processingMode = getEffectiveMode(body.processingMode);
     const wasTranslated = body.translated === true;
 
     if (operation === "text_format") {
-      const refinedText = await formatText(body.text, formatTarget);
+      // Format prompts are tuned for Cerebras GPT-OSS; this path stays on it.
+      const refinedText = await formatText(body.text, formatTarget, cerebrasKeys(body, true));
 
       return NextResponse.json({
         success: true,
@@ -116,6 +185,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<RefineRes
         originalWordCount: countWords(body.text),
         refinedWordCount: countWords(refinedText),
         processingMode,
+        provider: "cerebras",
       });
     }
 
@@ -129,23 +199,9 @@ export async function POST(request: NextRequest): Promise<NextResponse<RefineRes
       });
     }
 
-    let refinedText: string;
-
-    if (refinementMode === "outline") {
-      refinedText = await refineCerebras(body.text);
-    } else {
-      switch (processingMode) {
-        case "cloud":
-          refinedText = await refineCloud(body.text, refinementMode, wasTranslated);
-          break;
-        case "networked-local":
-        case "local":
-          refinedText = await refineOllama(body.text, refinementMode, wasTranslated);
-          break;
-        default:
-          throw new Error(`Unknown processing mode: ${processingMode}`);
-      }
-    }
+    const provider = resolveProvider(body, operation, refinementMode);
+    console.log(`[Refine] mode=${refinementMode} provider=${provider} chars=${body.text.length}`);
+    const refinedText = await runProvider(provider, body, refinementMode, wasTranslated);
 
     return NextResponse.json({
       success: true,
@@ -153,6 +209,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<RefineRes
       originalWordCount: countWords(body.text),
       refinedWordCount: countWords(refinedText),
       processingMode,
+      provider,
     });
   } catch (error) {
     console.error("[Refine] Error:", error);
@@ -164,7 +221,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<RefineRes
         success: false,
         error: "Refinement failed",
         details: errorMessage,
-        processingMode: getEffectiveMode(),
+        processingMode,
       },
       { status: 500 }
     );

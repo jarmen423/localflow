@@ -143,6 +143,10 @@ class Config:
 
     api_url: str = os.getenv("LOCALFLOW_API_URL", "https://dictate.agentmemorylabs.com")
     api_key: str = os.getenv("GROQ_API_KEY") or os.getenv("LOCALFLOW_API_KEY") or ""
+    # LLM used to refine dictation: groq (default, uses api_key), cerebras
+    # (uses cerebras_api_key), or ollama (server-side local model).
+    refine_provider: str = os.getenv("LOCALFLOW_REFINE_PROVIDER", "groq")
+    cerebras_api_key: str = os.getenv("LOCALFLOW_CEREBRAS_API_KEY") or os.getenv("CEREBRAS_API_KEY") or ""
     sample_rate: int = 16000
     channels: int = 1
     dtype: str = "int16"
