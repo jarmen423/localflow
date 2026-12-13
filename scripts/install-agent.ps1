@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     LocalFlow Desktop Agent Installer for Windows.
@@ -23,7 +23,7 @@
 $ErrorActionPreference = "Stop"
 
 # Configuration
-$RepoUrl = "https://github.com/jarmen423/whispr_flow_clone_opus.git"
+$RepoUrl = "https://github.com/jarmen423/localflow.git"
 $InstallDir = "$env:USERPROFILE\.localflow\localflow"
 
 function Write-Step($msg) { Write-Host "==> $msg" -ForegroundColor Cyan }

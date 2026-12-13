@@ -17,7 +17,7 @@
 
 set -e
 
-REPO_URL="https://github.com/jarmen423/whispr_flow_clone_opus.git"
+REPO_URL="https://github.com/jarmen423/localflow.git"
 INSTALL_DIR="$HOME/.localflow/localflow"
 
 # Colors

@@ -71,7 +71,7 @@ localflow-recover = "localflow_agent:recover_main"
 
 [project.urls]
 Homepage = "https://dictate.agentmemorylabs.com"
-Repository = "https://github.com/jarmen423/whispr_flow_clone_opus"
+Repository = "https://github.com/jarmen423/localflow"
 
 [tool.hatch.build.targets.wheel]
 packages = ["agent/localflow_agent"]
