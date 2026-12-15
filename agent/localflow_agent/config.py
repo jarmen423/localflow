@@ -33,7 +33,11 @@ from dataclasses import dataclass
 
 
 def _load_env_file_fast(path: Path) -> None:
-    """Parse a standard .env file with stdlib only (~0.3 ms vs ~200 ms importing python-dotenv)."""
+    """Parse a standard .env file with stdlib only (~0.3 ms vs ~200 ms importing python-dotenv).
+
+    Matches python-dotenv behavior for `export KEY=VALUE`, single/double-quoted
+    values, and inline `# comments` on unquoted values.
+    """
     try:
         for raw_line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
             line = raw_line.strip()
@@ -48,8 +52,19 @@ def _load_env_file_fast(path: Path) -> None:
             val = val.strip()
             if not key:
                 continue
-            if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
-                val = val[1:-1]
+            if val and val[0] in ("'", '"'):
+                quote = val[0]
+                end = val.find(quote, 1)
+                if end != -1:
+                    val = val[1:end]
+                else:
+                    val = val[1:]
+            else:
+                # Strip unquoted inline comments (e.g. `KEY=value # note`)
+                for idx, ch in enumerate(val):
+                    if ch == "#" and (idx == 0 or val[idx - 1].isspace()):
+                        val = val[:idx].rstrip()
+                        break
             os.environ.setdefault(key, val)
     except OSError:
         pass

@@ -1,5 +1,5 @@
 """
-Recovery Console renderer for the LocalFlow Desktop Agent.
+Recovery Console renderer and ephemeral local server for the LocalFlow Desktop Agent.
 
 Purpose & Reasoning:
     Renders the self-contained ``recovery.html`` dashboard that ``--recover``
@@ -8,36 +8,33 @@ Purpose & Reasoning:
 
       * **Failed** tab — recordings where the transcription API failed. Audio
         is retained, so a retry re-runs the API (``--retry-failed-recording``).
+        Includes one-click **Copy audio path** and **Open in Explorer** actions.
       * **Successful** tab — dictations where the API succeeded but the result
-        was lost for a non-API reason (released the hotkey early, paste missed
-        the window, keyboard didn't register, etc.). Only the *text* is kept,
-        so recovery is a clipboard copy with NO API call.
+        was lost for a non-API reason. Only the *text* is kept, so recovery is
+        a clipboard copy with NO API call.
 
-    Splitting rendering out of ``recovery.py`` keeps that module focused on the
-    failed-audio lifecycle + retry, while this module owns presentation. It is
-    also the shared home for the age-formatting helpers used by the CLI
-    listings.
-
-Dependencies:
-    - standard library only (json, html, time, os, pathlib). No network, no
-      assets: the page is fully offline and embeds all CSS/JS inline.
-
-Role in Codebase:
-    Consumed by ``__init__.py`` for ``--recover``. Receives already-enumerated
-    entry lists (from ``recovery._enumerate_failed_recordings`` and
-    ``history._enumerate_history``) so filesystem reads stay in their modules.
-
-Key Technologies/APIs:
-    - html.escape: Safe interpolation of user text/filenames into the page.
-    - json.dumps: Emits the per-entry transcript array as valid JS literals so
-      the "Copy text" buttons never need server round-trips.
+    When opened interactively via ``localflow-recover`` / ``--recover`` / the
+    System Tray, a tiny ephemeral ``127.0.0.1`` HTTP server backs the **Open in
+    Explorer** button (highlighting the exact file in Windows Explorer / macOS
+    Finder / Linux file manager) and auto-closes ~2.5s after the browser tab
+    closes (0 MB RAM when idle). Static ``recovery.html`` is still written to
+    disk so ``--no-open`` and offline viewing continue to work seamlessly.
 """
+
+from __future__ import annotations
 
 import html as html_module
 import json
 import os
+import subprocess
+import sys
+import threading
 import time
+import urllib.parse
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Optional
 
 
 def _format_age(hours: float) -> str:
@@ -64,16 +61,7 @@ def _file_url(path: Path) -> str:
 
 
 def _json_for_script(value) -> str:
-    """Serialize ``value`` as JSON that is safe to embed inside a ``<script>``.
-
-    Plain ``json.dumps`` is NOT safe in an HTML ``<script>`` context: a string
-    containing ``</script>`` would terminate the element, because the HTML
-    parser runs before the JS parser. Likewise U+2028 / U+2029 are legal inside
-    JSON strings but act as line terminators in JS string literals (a
-    SyntaxError on older engines). We escape ``&``, ``<``, ``>`` and the two
-    separators as JS unicode escapes, which a JS engine decodes back to the
-    original characters.
-    """
+    """Serialize ``value`` as JSON that is safe to embed inside a ``<script>``."""
     return (
         json.dumps(value, ensure_ascii=False)
         .replace("&", "\\u0026")
@@ -84,7 +72,63 @@ def _json_for_script(value) -> str:
     )
 
 
-def _failed_row_html(e: dict) -> str:
+def _is_within_roots(target: Path, allowed_roots: list[Path]) -> bool:
+    """Return True iff `target` resolves inside one of `allowed_roots`."""
+    try:
+        resolved = target.resolve()
+    except OSError:
+        return False
+    for root in allowed_roots:
+        try:
+            root_resolved = root.resolve()
+            if resolved == root_resolved or resolved.is_relative_to(root_resolved):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def reveal_in_file_manager(target_path: Path, allowed_roots: list[Path]) -> bool:
+    """Open OS File Explorer / Finder / file manager highlighting `target_path`."""
+    if not _is_within_roots(target_path, allowed_roots):
+        return False
+    resolved = target_path.resolve()
+    if not resolved.exists():
+        # If the user clicked "Open Failed/History Folder" on a fresh install,
+        # create the root folder itself so Explorer opens cleanly.
+        is_allowed_root = any(
+            resolved == r.resolve()
+            for r in allowed_roots
+        )
+        if is_allowed_root:
+            resolved.mkdir(parents=True, exist_ok=True)
+        elif resolved.parent.exists() and _is_within_roots(resolved.parent, allowed_roots):
+            # Fall back to parent folder if the file was already cleaned up.
+            resolved = resolved.parent
+        else:
+            return False
+
+    try:
+        if sys.platform == "win32":
+            win_path = os.path.normpath(str(resolved))
+            if resolved.is_file():
+                subprocess.Popen(["explorer", "/select,", win_path])
+            else:
+                subprocess.Popen(["explorer", win_path])
+        elif sys.platform == "darwin":
+            if resolved.is_file():
+                subprocess.Popen(["open", "-R", str(resolved)])
+            else:
+                subprocess.Popen(["open", str(resolved)])
+        else:
+            folder = resolved if resolved.is_dir() else resolved.parent
+            subprocess.Popen(["xdg-open", str(folder)])
+        return True
+    except Exception:
+        return False
+
+
+def _failed_row_html(e: dict, idx: int) -> str:
     """Render one Failed-tab row (audio retained, retry re-runs the API)."""
     wav = e["path"]
     sidecar_path = wav.with_suffix(".json")
@@ -95,13 +139,19 @@ def _failed_row_html(e: dict) -> str:
     retry_cmd = f'localflow-agent --retry-failed-recording "{wav}"'
     transcript_link = ""
     if transcript_path.exists():
-        transcript_link = f'<a class="link" href="file:///{_file_url(transcript_path)}">transcript</a>'
+        transcript_link = (
+            f'<a class="link file-link" data-raw-path="{html_module.escape(str(transcript_path))}" '
+            f'href="file:///{_file_url(transcript_path)}">transcript</a>'
+        )
     error_html = ""
     if e["error"]:
         error_html = f'<div class="error">Error: {html_module.escape(str(e["error"]))}</div>'
     agent_note = ""
     if mode == "agent" and not e["recovered"]:
-        agent_note = '<div class="note">Agent mode retries transcribe only by default. Add --retry-agent-query to replay the web-search answer.</div>'
+        agent_note = (
+            '<div class="note">Agent mode retries transcribe only by default. '
+            "Add --retry-agent-query to replay the web-search answer.</div>"
+        )
     return f"""
             <div class="row {"recovered-row" if e["recovered"] else ""}">
               <div class="row-head">
@@ -110,15 +160,17 @@ def _failed_row_html(e: dict) -> str:
                 <span class="age">{html_module.escape(_format_age(e["age_hours"]))}</span>
                 {("<span class='translated'>translated</span>") if e["translate"] else ""}
               </div>
-              <div class="filename">{html_module.escape(wav.name)}</div>
+              <div class="filename">{html_module.escape(str(wav))}</div>
               {error_html}
               {agent_note}
               <div class="links">
-                <a class="link" href="file:///{_file_url(wav)}">audio</a>
-                <a class="link" href="file:///{_file_url(sidecar_path)}">metadata</a>
+                <button class="actionbtn copy-path-btn" data-failed-idx="{idx}" title="Copy the exact audio file path">Copy audio path</button>
+                <button class="actionbtn reveal-btn" data-failed-idx="{idx}" title="Reveal and select this audio file in File Explorer">Open in Explorer</button>
+                <a class="link file-link" data-raw-path="{html_module.escape(str(wav))}" href="file:///{_file_url(wav)}">audio</a>
+                <a class="link file-link" data-raw-path="{html_module.escape(str(sidecar_path))}" href="file:///{_file_url(sidecar_path)}">metadata</a>
                 {transcript_link}
               </div>
-              {"<!-- recovered -->" if e["recovered"] else f'<div class="cmd" title="Click to copy"><code>{html_module.escape(retry_cmd)}</code></div>'}
+              {"<!-- recovered -->" if e["recovered"] else f'<div class="cmd" title="Click to copy retry command"><code>{html_module.escape(retry_cmd)}</code></div>'}
             </div>"""
 
 
@@ -127,7 +179,7 @@ def _preview(text: str, limit: int = 300) -> str:
     flat = " ".join(text.split())
     if len(flat) <= limit:
         return flat
-    return flat[:limit - 1].rstrip() + "\u2026"
+    return flat[: limit - 1].rstrip() + "\u2026"
 
 
 def _successful_row_html(e: dict, idx: int) -> str:
@@ -150,8 +202,10 @@ def _successful_row_html(e: dict, idx: int) -> str:
               <div class="preview">{preview_html}</div>
               <div class="links">
                 <button class="copybtn" data-idx="{idx}" title="Copy this text to the clipboard">Copy text</button>
-                <a class="link" href="file:///{_file_url(txt)}">text file</a>
-                <a class="link" href="file:///{_file_url(json_path)}">metadata</a>
+                <button class="actionbtn copy-hist-path-btn" data-hist-idx="{idx}" title="Copy the text file path">Copy path</button>
+                <button class="actionbtn reveal-hist-btn" data-hist-idx="{idx}" title="Reveal this file in File Explorer">Open in Explorer</button>
+                <a class="link file-link" data-raw-path="{html_module.escape(str(txt))}" href="file:///{_file_url(txt)}">text file</a>
+                <a class="link file-link" data-raw-path="{html_module.escape(str(json_path))}" href="file:///{_file_url(json_path)}">metadata</a>
               </div>
             </div>"""
 
@@ -165,34 +219,12 @@ def generate_recovery_console(
     failed_retention_hours: float,
     history_retention_hours: float,
 ) -> Path:
-    """Write a self-contained tabbed ``recovery.html`` dashboard.
-
-    The page has two tabs: **Failed** (retry re-runs the API) and
-    **Successful** (text is already saved — copy to clipboard, no API call).
-    All CSS/JS is inlined; the only network action is a user-initiated CLI
-    retry. Successful-tab transcripts are embedded as a script-safe JSON
-    array so the "Copy text" buttons work fully offline.
-
-    Args:
-        failed_entries: Output of ``recovery._enumerate_failed_recordings``.
-        history_entries: Output of ``history._enumerate_history``.
-        failed_dir: Directory holding failed-audio artifacts (also the output
-            location for ``recovery.html``).
-        history_dir: Directory holding successful-text history artifacts.
-        failed_retention_hours: Retention window for failed audio, shown on the
-            dashboard's Failed context.
-        history_retention_hours: Retention window for successful-text history,
-            shown on the dashboard's Successful context. Tracked separately so
-            the two windows can be configured independently.
-
-    Returns:
-        The Path to the written ``recovery.html``.
-    """
+    """Write a self-contained tabbed ``recovery.html`` dashboard."""
     recoverable = [e for e in failed_entries if not e["recovered"]]
     recovered = [e for e in failed_entries if e["recovered"]]
 
     failed_rows = (
-        "\n".join(_failed_row_html(e) for e in failed_entries)
+        "\n".join(_failed_row_html(e, i) for i, e in enumerate(failed_entries))
         if failed_entries
         else '<p class="empty">No failed recordings. Audio is only kept when transcription fails.</p>'
     )
@@ -202,17 +234,14 @@ def generate_recovery_console(
         else '<p class="empty">No successful transcripts in the retention window.</p>'
     )
 
-    # Default-open the tab that has content, preferring Failed when both exist.
-    # The active class is applied in Python at render time (no JS, no flash).
     default_tab = "history" if (not failed_entries and history_entries) else "failed"
     failed_active = "active" if default_tab == "failed" else ""
     history_active = "active" if default_tab == "history" else ""
 
-    # Full transcripts embedded once as a script-safe JSON array. ``_json_for_script``
-    # neutralises ``</script>`` and U+2028/U+2029 so a transcript can never break
-    # the page's own script element. Buttons reference by index, so there are no
-    # per-row escaping hazards and zero network round-trips to copy text.
     history_texts_js = _json_for_script([e.get("text", "") for e in history_entries])
+    failed_paths_js = _json_for_script([str(e["path"]) for e in failed_entries])
+    history_paths_js = _json_for_script([str(e["txt_path"]) for e in history_entries])
+    dirs_js = _json_for_script({"failed": str(failed_dir), "history": str(history_dir)})
 
     failed_dir.mkdir(parents=True, exist_ok=True)
     html_path = failed_dir / "recovery.html"
@@ -243,10 +272,12 @@ def generate_recovery_console(
   .stat .n {{ font-size: 22px; font-weight: 600; }}
   .stat .l {{ color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }}
   .privacy {{ background: var(--panel-2); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 6px; padding: 10px 14px; color: var(--muted); margin: 16px 0 16px; font-size: 13px; }}
-  .tabs {{ display: flex; gap: 8px; margin-bottom: 16px; }}
+  .bar {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }}
+  .tabs {{ display: flex; gap: 8px; }}
   .tab {{ background: var(--panel); border: 1px solid var(--border); color: var(--muted); border-radius: 8px; padding: 8px 16px; cursor: pointer; font-size: 14px; font-weight: 600; }}
   .tab.active {{ background: var(--panel-2); color: var(--text); border-color: var(--accent); }}
   .tab .count {{ font-size: 12px; opacity: .8; margin-left: 4px; }}
+  .folder-actions {{ display: flex; gap: 8px; flex-wrap: wrap; }}
   .section {{ display: none; }}
   .section.active {{ display: block; }}
   .row {{ background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; }}
@@ -263,11 +294,15 @@ def generate_recovery_console(
   .muted {{ color: var(--muted); font-style: italic; }}
   .error {{ color: var(--red); font-size: 13px; margin: 4px 0; }}
   .note {{ color: var(--muted); font-size: 12px; margin: 4px 0; }}
-  .links {{ display: flex; gap: 14px; align-items: center; margin-top: 8px; }}
+  .links {{ display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 8px; }}
   .link {{ color: var(--accent); text-decoration: none; font-size: 13px; }}
   .link:hover {{ text-decoration: underline; }}
-  .copybtn {{ background: var(--panel-2); border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 4px 12px; cursor: pointer; font-size: 13px; font-weight: 600; }}
-  .copybtn:hover {{ border-color: var(--accent); }}
+  .copybtn, .actionbtn {{
+    background: var(--panel-2); border: 1px solid var(--border); color: var(--text);
+    border-radius: 6px; padding: 5px 11px; cursor: pointer; font-size: 12.5px; font-weight: 600;
+    transition: border-color 0.15s ease;
+  }}
+  .copybtn:hover, .actionbtn:hover {{ border-color: var(--accent); }}
   .cmd {{ margin-top: 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; cursor: pointer; }}
   .cmd code {{ font-family: ui-monospace, "SF Mono", Consolas, monospace; font-size: 12px; color: var(--text); word-break: break-all; }}
   .empty {{ color: var(--muted); }}
@@ -289,12 +324,18 @@ def generate_recovery_console(
   </div>
 
   <div class="privacy">
-    Local-first. <b>Failed</b> tab: audio is kept so a retry re-runs your transcription endpoint. <b>Successful</b> tab: only the returned text is kept (no audio), so copy-to-clipboard never touches the API. Retry commands copy the shown <code>localflow-agent ...</code> line and run it yourself.
+    Local-first. <b>Failed</b> tab: audio is kept so you can copy the file path, reveal it in File Explorer, or retry your transcription endpoint. <b>Successful</b> tab: only the returned text is kept (no audio), so copy-to-clipboard never touches the API.
   </div>
 
-  <div class="tabs">
-    <div class="tab {failed_active}" data-tab="failed">Failed<span class="count">{len(failed_entries)}</span></div>
-    <div class="tab {history_active}" data-tab="history">Successful<span class="count">{len(history_entries)}</span></div>
+  <div class="bar">
+    <div class="tabs">
+      <div class="tab {failed_active}" data-tab="failed">Failed<span class="count">{len(failed_entries)}</span></div>
+      <div class="tab {history_active}" data-tab="history">Successful<span class="count">{len(history_entries)}</span></div>
+    </div>
+    <div class="folder-actions">
+      <button class="actionbtn" id="openFailedFolderBtn" title="Open the failed-recordings folder in File Explorer">Open Failed Folder</button>
+      <button class="actionbtn" id="openHistoryFolderBtn" title="Open the transcript history folder in File Explorer">Open History Folder</button>
+    </div>
   </div>
 
   <div class="section {failed_active}" id="section-failed">
@@ -309,6 +350,62 @@ def generate_recovery_console(
 
   <script>
     var HISTORY_TEXTS = {history_texts_js};
+    var FAILED_PATHS = {failed_paths_js};
+    var HISTORY_PATHS = {history_paths_js};
+    var DIRS = {dirs_js};
+    var IS_HTTP = window.location.protocol === 'http:' || window.location.protocol === 'https:';
+
+    function flashButton(btn, label) {{
+      var original = btn.getAttribute('data-orig') || btn.innerText;
+      btn.setAttribute('data-orig', original);
+      btn.innerText = label;
+      btn.style.borderColor = '#3fb950';
+      setTimeout(function(){{ btn.innerText = original; btn.style.borderColor = ''; }}, 1100);
+    }}
+
+    function copyText(text, btn, okLabel) {{
+      navigator.clipboard.writeText(text).then(function(){{
+        flashButton(btn, okLabel || 'Copied!');
+      }});
+    }}
+
+    function revealPath(path, btn) {{
+      if (IS_HTTP) {{
+        fetch('/api/reveal', {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{ path: path }})
+        }}).then(function(r){{ return r.json(); }}).then(function(res){{
+          if (res && res.ok) {{
+            flashButton(btn, 'Opened!');
+          }} else {{
+            copyText(path, btn, 'Path copied!');
+          }}
+        }}).catch(function(){{
+          copyText(path, btn, 'Path copied!');
+        }});
+      }} else {{
+        // Static file:// fallback: copy path so user can paste directly into Explorer address bar.
+        copyText(path, btn, 'Path copied!');
+      }}
+    }}
+
+    // When served via the local recovery server, rewrite file:// links to /api/file so they open cleanly.
+    if (IS_HTTP) {{
+      document.querySelectorAll('.file-link').forEach(function(a){{
+        var raw = a.getAttribute('data-raw-path');
+        if (raw) {{
+          a.setAttribute('href', '/api/file?path=' + encodeURIComponent(raw));
+          a.setAttribute('target', '_blank');
+        }}
+      }});
+      window.addEventListener('pagehide', function(){{
+        if (navigator.sendBeacon) {{
+          navigator.sendBeacon('/api/bye', '{{}}');
+        }}
+      }});
+    }}
+
     // Tab switching.
     document.querySelectorAll('.tab').forEach(function(t){{
       t.addEventListener('click', function(){{
@@ -318,6 +415,29 @@ def generate_recovery_console(
         document.getElementById('section-' + t.getAttribute('data-tab')).classList.add('active');
       }});
     }});
+
+    // Top-level folder buttons.
+    document.getElementById('openFailedFolderBtn').addEventListener('click', function(){{
+      revealPath(DIRS.failed, this);
+    }});
+    document.getElementById('openHistoryFolderBtn').addEventListener('click', function(){{
+      revealPath(DIRS.history, this);
+    }});
+
+    // Failed-tab Copy audio path & Open in Explorer buttons.
+    document.querySelectorAll('.copy-path-btn').forEach(function(btn){{
+      btn.addEventListener('click', function(){{
+        var p = FAILED_PATHS[parseInt(btn.getAttribute('data-failed-idx'), 10)] || '';
+        copyText(p, btn, 'Path copied!');
+      }});
+    }});
+    document.querySelectorAll('.reveal-btn').forEach(function(btn){{
+      btn.addEventListener('click', function(){{
+        var p = FAILED_PATHS[parseInt(btn.getAttribute('data-failed-idx'), 10)] || '';
+        revealPath(p, btn);
+      }});
+    }});
+
     // Failed-tab retry commands: click to copy.
     document.querySelectorAll('.cmd').forEach(function(el){{
       el.addEventListener('click', function(){{
@@ -327,20 +447,26 @@ def generate_recovery_console(
         }});
       }});
     }});
-    // Successful-tab copy buttons: copy saved text, no API call.
+
+    // Successful-tab Copy text, Copy path, and Open in Explorer buttons.
     document.querySelectorAll('.copybtn').forEach(function(btn){{
       btn.addEventListener('click', function(){{
         var text = HISTORY_TEXTS[parseInt(btn.getAttribute('data-idx'), 10)] || '';
-        navigator.clipboard.writeText(text).then(function(){{
-          var original = btn.innerText;
-          btn.innerText = 'Copied!';
-          btn.style.borderColor = '#3fb950';
-          setTimeout(function(){{ btn.innerText = original; btn.style.borderColor = ''; }}, 1000);
-        }});
+        copyText(text, btn, 'Copied!');
       }});
     }});
-    // The default tab is marked active at render time in Python, so there is
-    // no startup tab-switch script here (avoids a load flash and redundant JS).
+    document.querySelectorAll('.copy-hist-path-btn').forEach(function(btn){{
+      btn.addEventListener('click', function(){{
+        var p = HISTORY_PATHS[parseInt(btn.getAttribute('data-hist-idx'), 10)] || '';
+        copyText(p, btn, 'Path copied!');
+      }});
+    }});
+    document.querySelectorAll('.reveal-hist-btn').forEach(function(btn){{
+      btn.addEventListener('click', function(){{
+        var p = HISTORY_PATHS[parseInt(btn.getAttribute('data-hist-idx'), 10)] || '';
+        revealPath(p, btn);
+      }});
+    }});
   </script>
 </body>
 </html>
@@ -348,3 +474,125 @@ def generate_recovery_console(
     with open(html_path, "w", encoding="utf-8") as f:
         f.write(document)
     return html_path
+
+
+def serve_recovery_console(
+    html_path: Path,
+    *,
+    failed_dir: Path,
+    history_dir: Path,
+    open_browser: bool = True,
+    auto_close_on_tab_exit: bool = True,
+) -> None:
+    """Serve `recovery.html` over an ephemeral 127.0.0.1 server so Open in Explorer works natively."""
+    html_bytes = html_path.read_bytes()
+    allowed_roots = [failed_dir, history_dir]
+    shutdown_lock = threading.Lock()
+    shutdown_timer: list[Optional[threading.Timer]] = [None]
+    server_ref: list[Optional[ThreadingHTTPServer]] = [None]
+
+    def _cancel_shutdown() -> None:
+        with shutdown_lock:
+            if shutdown_timer[0] is not None:
+                shutdown_timer[0].cancel()
+                shutdown_timer[0] = None
+
+    def _schedule_shutdown(delay: float = 2.5) -> None:
+        if not auto_close_on_tab_exit:
+            return
+        with shutdown_lock:
+            if shutdown_timer[0] is not None:
+                shutdown_timer[0].cancel()
+
+            def _stop() -> None:
+                srv = server_ref[0]
+                if srv is not None:
+                    srv.shutdown()
+
+            t = threading.Timer(delay, _stop)
+            t.daemon = True
+            t.start()
+            shutdown_timer[0] = t
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args) -> None:
+            return
+
+        def _send_json(self, data: dict, status: int = 200) -> None:
+            body = json.dumps(data).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            _cancel_shutdown()
+            parsed = urllib.parse.urlparse(self.path)
+            if parsed.path in ("/", "/index.html"):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(html_bytes)))
+                self.end_headers()
+                self.wfile.write(html_bytes)
+                return
+
+            if parsed.path == "/api/file":
+                params = urllib.parse.parse_qs(parsed.query)
+                raw = (params.get("path") or [""])[0]
+                target = Path(raw)
+                if not raw or not _is_within_roots(target, allowed_roots) or not target.is_file():
+                    self.send_error(404)
+                    return
+                ext = target.suffix.lower()
+                ctype = {
+                    ".wav": "audio/wav",
+                    ".json": "application/json; charset=utf-8",
+                    ".txt": "text/plain; charset=utf-8",
+                }.get(ext, "application/octet-stream")
+                data = target.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+
+            self.send_error(404)
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except Exception:
+                body = {}
+
+            if self.path == "/api/bye":
+                self._send_json({"ok": True})
+                _schedule_shutdown(2.5)
+                return
+
+            _cancel_shutdown()
+            if self.path == "/api/reveal":
+                target_str = str(body.get("path") or "")
+                ok = bool(target_str) and reveal_in_file_manager(Path(target_str), allowed_roots)
+                self._send_json({"ok": ok}, status=200 if ok else 403)
+                return
+
+            self.send_error(404)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server_ref[0] = server
+    url = f"http://127.0.0.1:{server.server_address[1]}/"
+
+    if open_browser:
+        threading.Timer(0.2, lambda: webbrowser.open(url)).start()
+
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        _cancel_shutdown()
+        server.server_close()
