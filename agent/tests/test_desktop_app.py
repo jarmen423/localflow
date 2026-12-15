@@ -210,6 +210,39 @@ class TestDesktopAppIntegration(unittest.TestCase):
 
         self.assertEqual(hits, ["alt+.", "alt+.", "alt+l", "ctrl+.", "alt+r", "alt+[", "alt+]"])
 
+    def test_paste_ctrl_v_after_alt_period_cannot_retrigger_ctrl_period(self) -> None:
+        from pynput.keyboard import Key, KeyCode
+        from localflow_agent.hotkeys import InjectedAwareHotKeys
+
+        hits: list[str] = []
+        pasting = {"active": False}
+        hk = InjectedAwareHotKeys(
+            {
+                "<alt_l>+.": lambda: hits.append("alt+."),
+                "<ctrl_l>+.": lambda: hits.append("ctrl+."),
+            },
+            should_ignore=lambda: pasting["active"],
+        )
+
+        # User taps Alt+. to stop recording; simulate missed '.' release before paste
+        hk._on_press(Key.alt_r, injected=True)
+        hk._on_press(KeyCode.from_char("."), injected=True)
+
+        # Even if Ctrl+V arrives right after (both during and right after pasting_in_progress),
+        # <ctrl>+. must NEVER trigger from stale '.' state.
+        pasting["active"] = True
+        hk._on_press(Key.ctrl_l, injected=True)
+        hk._on_press(KeyCode.from_char("v"), injected=True)
+        hk._on_release(KeyCode.from_char("v"), injected=True)
+        hk._on_release(Key.ctrl_l, injected=True)
+        pasting["active"] = False
+
+        # Stray Ctrl press after paste finishes also must not combine with stale '.'
+        hk._on_press(Key.ctrl_l, injected=True)
+        hk._on_release(Key.ctrl_l, injected=True)
+
+        self.assertEqual(hits, ["alt+."])
+
 
 if __name__ == "__main__":
     unittest.main()

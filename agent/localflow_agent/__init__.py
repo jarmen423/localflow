@@ -451,10 +451,7 @@ class LocalFlowAgent:
         final_text = result["text"]
         if final_text:
             self.paste_handler.paste_text(final_text)
-            if hasattr(self.overlay, "set_state"):
-                self.overlay.set_state("done", duration_ms=650)
-            else:
-                self.overlay.hide()
+            self.overlay.hide()
             # Retain the returned text (NOT the audio) so a non-API loss can be
             # recovered later from the Recovery Console by copying saved text
             # without a new API call. The failed-recovery WAV candidate was

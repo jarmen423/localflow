@@ -24,6 +24,8 @@ Key Technologies/APIs:
 """
 
 from typing import Callable, Dict, Optional
+import queue
+import threading
 import time
 
 from pynput import keyboard
@@ -163,13 +165,24 @@ class InjectedAwareHotKeys(KeyboardListener):
     1.7.x and 1.8.2+ without duplicate callbacks.
     """
 
-    def __init__(self, hotkeys: Dict[str, Callable[[], None]], *args, **kwargs):
+    def __init__(
+        self,
+        hotkeys: Dict[str, Callable[[], None]],
+        *args,
+        should_ignore: Optional[Callable[[], bool]] = None,
+        **kwargs,
+    ):
         """Build hotkey matchers and start listening like GlobalHotKeys.
 
         Args:
             hotkeys: Map of pynput combo strings (e.g. ``"<alt_l>+l"``) to
                 zero-arg callables invoked when the combo fully presses.
+            should_ignore: Optional zero-arg predicate; when True (e.g. while
+                ``PasteHandler`` is synthesizing ``Ctrl+V``), key-down events
+                are ignored and matcher state is cleared so synthetic paste
+                keystrokes can never re-trigger a hotkey like ``Ctrl+.``.
         """
+        self._should_ignore = should_ignore
         self._hotkeys = []
         seen_sets = set()
         for combo, callback in hotkeys.items():
@@ -187,21 +200,71 @@ class InjectedAwareHotKeys(KeyboardListener):
             **kwargs,
         )
 
+    def reset_state(self) -> None:
+        """Clear all latched keys across every registered hotkey matcher."""
+        for hotkey in self._hotkeys:
+            hotkey._state.clear()
+
     def _event_key(self, key):
         return _normalize_hotkey_token(self.canonical(key))
 
     def _on_press(self, key, injected: bool = False) -> None:
         """Update hotkey state on key-down, including injected events."""
+        if self._should_ignore is not None and self._should_ignore():
+            self.reset_state()
+            return
         # Intentionally no ``if not injected`` guard — see class docstring.
         canon = self._event_key(key)
+        triggered = False
         for hotkey in self._hotkeys:
+            # Check whether this press completes `hotkey` without letting a
+            # stale sibling matcher (e.g. `<ctrl>+.` keeping `.` latched) fire
+            # later when `PasteHandler` sends `Ctrl+V`.
+            before = len(hotkey._state)
             hotkey.press(canon)
+            if len(hotkey._state) == len(hotkey._keys) and before < len(hotkey._keys):
+                triggered = True
+                break
+        if triggered:
+            self.reset_state()
 
     def _on_release(self, key, injected: bool = False) -> None:
         """Clear hotkey state on key-up, including injected events."""
+        if self._should_ignore is not None and self._should_ignore():
+            self.reset_state()
+            return
         canon = self._event_key(key)
         for hotkey in self._hotkeys:
             hotkey.release(canon)
+
+
+def _ensure_action_queue(agent) -> "queue.Queue[Callable[[], None]]":
+    """Return a single serialized worker queue so WH_KEYBOARD_LL hooks never block.
+
+    Running network transcription or `pyautogui.hotkey('ctrl', 'v')` directly on
+    pynput's low-level Windows keyboard hook thread stalls the hook past
+    Windows' 300ms LowLevelHooksTimeout, dropping key-up events and allowing
+    queued paste `Ctrl` events to collide with stale `.` state.
+    """
+    q = getattr(agent, "_hotkey_action_queue", None)
+    if q is None:
+        q = queue.Queue()
+        agent._hotkey_action_queue = q
+
+        def _worker() -> None:
+            while True:
+                fn = q.get()
+                try:
+                    fn()
+                except Exception as exc:
+                    log_warning(f"Hotkey action failed: {exc}")
+                finally:
+                    q.task_done()
+
+        t = threading.Thread(target=_worker, name="localflow-hotkey-worker", daemon=True)
+        t.start()
+        agent._hotkey_worker_thread = t
+    return q
 
 
 
@@ -507,8 +570,13 @@ def setup_hotkey_listener(agent) -> object:
 
     log_info(f"Registering recording hotkeys: {list(hotkeys.keys())}")
     # InjectedAwareHotKeys (not pynput GlobalHotKeys): accepts Logi Options+
-    # and AutoHotkey synthetic keystrokes. See class docstring for why.
-    agent.hotkey_listener = InjectedAwareHotKeys(hotkeys)
+    # and AutoHotkey synthetic keystrokes, while ignoring synthetic Ctrl+V paste
+    # events from PasteHandler.
+    _ensure_action_queue(agent)
+    agent.hotkey_listener = InjectedAwareHotKeys(
+        hotkeys,
+        should_ignore=lambda: bool(getattr(agent, "pasting_in_progress", False)),
+    )
 
     agent.pressed_keys = set()
 
@@ -528,8 +596,8 @@ def setup_hotkey_listener(agent) -> object:
         # critical guard separating the two modes.
         if (
             agent.hotkey_pressed
-            and agent.recorder.is_recording()
-            and agent.recording_source == "hold"
+            and agent.recording_source != "toggle"
+            and (agent.recorder.is_recording() or agent.recording_source in ("hold", None))
         ):
             is_alt = key in [Key.alt_l, Key.alt_r, Key.alt_gr, Key.alt]
 
@@ -557,7 +625,7 @@ def setup_hotkey_listener(agent) -> object:
             if is_alt or is_char:
                 agent.hotkey_pressed = False
                 log_info("Hotkey released! Stopping recording...")
-                agent._stop_recording()
+                _ensure_action_queue(agent).put(agent._stop_recording)
 
     agent.release_listener = keyboard.Listener(on_press=on_press, on_release=on_release)
     agent.release_listener.start()
@@ -583,11 +651,13 @@ def _on_hotkey_press(agent, format_mode: bool = False, translate_mode: bool = Fa
     if agent.hotkey_pressed or agent.recorder.is_recording():
         return
     agent.hotkey_pressed = True
-    agent._start_recording(
-        format_mode=format_mode,
-        translate_mode=translate_mode,
-        agent_mode=agent_mode,
-        source="hold",
+    _ensure_action_queue(agent).put(
+        lambda: agent._start_recording(
+            format_mode=format_mode,
+            translate_mode=translate_mode,
+            agent_mode=agent_mode,
+            source="hold",
+        )
     )
 
 
@@ -617,21 +687,24 @@ def _on_toggle_hotkey_press(agent) -> None:
         log_debug("Toggle ignored: hold recording active")
         return
 
-    # Clear any modifier keys left latched by the injection tool BEFORE
-    # acting. Logi Options+ sends a synthetic Alt↓ .↓ .↑ Alt↑ burst; if
-    # the Alt↑ is lost (focus shift, overlay popup), the OS keeps Alt held
-    # and subsequent events — including the paste inside _stop_recording —
-    # get interpreted as Alt-combos. Toggle mode never uses the release
-    # listener (recording_source != "hold"), so these synthetic key-ups
-    # cannot prematurely stop a recording.
-    _release_stuck_modifiers()
+    def _run_toggle() -> None:
+        # Clear any modifier keys left latched by the injection tool BEFORE
+        # acting. Logi Options+ sends a synthetic Alt↓ .↓ .↑ Alt↑ burst; if
+        # the Alt↑ is lost (focus shift, overlay popup), the OS keeps Alt held
+        # and subsequent events — including the paste inside _stop_recording —
+        # get interpreted as Alt-combos. Toggle mode never uses the release
+        # listener (recording_source != "hold"), so these synthetic key-ups
+        # cannot prematurely stop a recording.
+        _release_stuck_modifiers()
 
-    if agent.recorder.is_recording():
-        log_info("Toggle dictation: stopping recording")
-        agent._stop_recording()
-    else:
-        log_info("Toggle dictation: starting recording")
-        agent._start_recording(source="toggle")
+        if agent.recorder.is_recording():
+            log_info("Toggle dictation: stopping recording")
+            agent._stop_recording()
+        else:
+            log_info("Toggle dictation: starting recording")
+            agent._start_recording(source="toggle")
+
+    _ensure_action_queue(agent).put(_run_toggle)
 
 
 def _on_selection_hotkey(agent, format_target: str) -> None:
