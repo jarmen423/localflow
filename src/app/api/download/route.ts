@@ -48,7 +48,11 @@ export async function GET(request: NextRequest) {
       console.error("[Download] Tracking error:", trackErr);
     }
 
-    const content = readFileSync(join(SCRIPTS_DIR, script.filename), "utf-8");
+    // Strip any UTF-8 BOM (breaks PowerShell `irm | iex`) and normalize shell LF.
+    let content = readFileSync(join(SCRIPTS_DIR, script.filename), "utf-8").replace(/^\uFEFF/, "");
+    if (script.filename.endsWith(".sh")) {
+      content = content.replace(/\r\n/g, "\n");
+    }
 
     return new NextResponse(content, {
       headers: {

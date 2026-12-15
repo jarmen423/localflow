@@ -1128,13 +1128,20 @@ def _print_diagnostics() -> None:
 
     # Dependency imports
     print("Dependencies:")
-    for mod in ("pynput", "sounddevice", "numpy", "scipy", "requests",
-                "pyperclip", "pyautogui", "pycaw", "comtypes", "dotenv"):
+    deps = ["pynput", "sounddevice", "numpy", "requests", "pyperclip", "pyautogui"]
+    if sys.platform == "win32":
+        deps.extend(["pycaw", "comtypes"])
+    for mod in deps:
         try:
             __import__(mod)
             print(f"  [OK]    {mod}")
         except ImportError as e:
             print(f"  [MISS]  {mod}: {e}")
+        except Exception as e:
+            # On headless/SSH Linux without $DISPLAY, pyautogui/pynput raise KeyError/DisplayError.
+            installed = importlib.util.find_spec(mod) is not None
+            tag = "[WARN]" if installed else "[MISS]"
+            print(f"  {tag}  {mod}: {e}")
     print()
 
     # Optional: voiceuse / agent_bridge
