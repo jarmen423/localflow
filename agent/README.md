@@ -31,6 +31,22 @@ localflow-agent
 | `Alt+T` | Toggle | Toggle translation mode (🌐 speak any language → English) |
 | `Alt+J` | Selection Format | Format highlighted text without recording audio |
 | `Alt+N` | Selection Cleanup | Clean highlighted text for punctuation, spelling, and grammar |
+| `Alt+R` | Highlight-to-TTS | Clean highlighted text for speech, synthesize via HeyGen/OpenRouter, and play with the GPU pill |
+| `Alt+P` | TTS Pause / Resume | Pause or resume active TTS playback |
+| `Alt+[` / `Alt+]` | TTS Seek ±1s | Seek backward or forward by 1 second (exact) |
+| `Alt+X` | TTS Stop / Skip | Stop active TTS playback |
+
+### GPU Shader Pill & Color Picker
+
+LocalFlow includes a lightweight native Rust `wgpu` / WGSL floating pill (`pill/`) that replaces the legacy Tkinter overlay:
+
+- Hovering the pill during TTS playback smoothly morphs it into an interactive timeline scrubber (click left to Pause/Play, click/drag the rail to seek, click `<<` or scroll the mouse wheel to step `±1s`, click `>|` to skip — without stealing focus from your active app).
+- Customize all 4 optical ribbons per state anytime via the zero-overhead localhost HTML customizer:
+
+```bash
+localflow-agent --color-picker   # opens live shader customizer, saves ~/.localflow/pill-theme.json
+localflow-agent --pill-demo      # preview all states & hover timeline directly on desktop
+```
 
 1. Press and hold your chosen recording hotkey (`Alt+L` or `Alt+M`)
 2. Speak clearly (include voice commands like "bullet", "new line" in format mode)

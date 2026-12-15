@@ -14,7 +14,7 @@ LocalFlow is a system that **converts your voice to written text** automatically
 
 **Option A: Download ZIP (Easiest)**
 
-1. Go to: https://github.com/jarmen423/whispr_flow_clone_opus (or wherever this repo is)
+1. Go to: https://github.com/jarmen423/localflow (or wherever this repo is)
 2. Click the green **"Code"** button
 3. Click **"Download ZIP"**
 4. Extract the ZIP to a folder (e.g., `C:\LocalFlow` or `C:\Users\YourName\LocalFlow`)
@@ -25,7 +25,7 @@ LocalFlow is a system that **converts your voice to written text** automatically
 ```powershell
 # Clone to your desired location
 cd C:\Users\YourName
-git clone https://github.com/jarmen423/whispr_flow_clone_opus.git LocalFlow
+git clone https://github.com/jarmen423/localflow.git LocalFlow
 cd LocalFlow
 ```
 

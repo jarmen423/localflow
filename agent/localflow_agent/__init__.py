@@ -61,18 +61,20 @@ Example:
 import os
 import sys
 import argparse
+import importlib.util
 import json
+import subprocess
 import webbrowser
 import time
 import threading
 from pathlib import Path
 from typing import Optional
 
-import pyperclip
-
-# Internal submodule imports
+# Lightweight internal imports (pure stdlib / zero heavy third-party imports at
+# module load time so `localflow.exe` launches the boot vortex in <50 ms).
 from .config import (
     CONFIG,
+    CONFIG_DIR,
     CLIENT_VERSION,
     _ensure_api_key,
     _load_config_file,
@@ -85,30 +87,31 @@ from .config import (
     log_debug,
     log_warning,
 )
-from .recording import AudioRecorder, PasteHandler
-from .recording_overlay import RecordingOverlay
-from .api import process_audio_bytes, _format_text
-from .hotkeys import setup_hotkey_listener
-from .recovery import (
-    _save_failed_recording_candidate,
-    _retain_failed_recording,
-    _discard_failed_recording_candidate,
-    _retry_failed_recording,
-    _retry_latest_failed,
-    _enumerate_failed_recordings,
-    _cleanup_failed_recordings,
+from .recording import AudioRecorder, PasteHandler, prewarm_audio_stack
+from .pill_client import (
+    PillOverlay,
+    find_pill_binary,
+    notify_running_pill,
+    prelaunch_booting_pill,
+)
+from .tts_player import TtsPlayer
+from .ready_chime import play_ready_chime_async
+from .desktop_app import (
+    ensure_desktop_app_installed,
+    find_gui_launcher,
+    install_desktop_app,
+    is_autostart_enabled,
+    is_desktop_app_installed,
+    set_autostart,
+    uninstall_desktop_app,
+)
+from .tray_icon import (
+    SingleInstanceGuard,
+    WindowsTrayIcon,
+    request_graceful_tray_shutdown,
+    set_windows_app_user_model_id,
 )
 from .audio_control import SystemAudioController
-from .setup_wizard import _run_setup_wizard
-# Presentation of the Recovery Console and the age-formatting helpers moved to
-# recovery_console.py; successful-transcript history lives in history.py.
-from .recovery_console import generate_recovery_console, _format_age_short
-from .history import (
-    _save_successful_history,
-    _enumerate_history,
-    _cleanup_history,
-    _replay_history,
-)
 
 
 # ============================================
@@ -163,9 +166,16 @@ class LocalFlowAgent:
         Returns:
             None
         """
-        self.recorder = AudioRecorder()
+        fallback_overlay = None
+        if find_pill_binary() is None:
+            from .recording_overlay import RecordingOverlay
+
+            fallback_overlay = RecordingOverlay()
+        self.overlay = PillOverlay(fallback_overlay=fallback_overlay)
+        self.tts_player = TtsPlayer(self.overlay)
+        self.overlay.set_action_handler(self.tts_player.handle_pill_action)
+        self.recorder = AudioRecorder(on_level=self.overlay.send_level)
         self.paste_handler = PasteHandler(self)
-        self.overlay = RecordingOverlay()
         self.api_key = CONFIG.api_key
         self.mode = CONFIG.mode
         self.processing_mode = CONFIG.processing_mode
@@ -192,6 +202,28 @@ class LocalFlowAgent:
         )
         self.toggle_hotkey_secondary = _string_setting(
             config_data, "toggle_hotkey_secondary", "LOCALFLOW_TOGGLE_HOTKEY_2", CONFIG.toggle_hotkey_secondary
+        )
+        self.tts_hotkey = _string_setting(config_data, "tts_hotkey", "LOCALFLOW_TTS_HOTKEY", CONFIG.tts_hotkey)
+        self.tts_pause_hotkey = _string_setting(
+            config_data, "tts_pause_hotkey", "LOCALFLOW_TTS_PAUSE_HOTKEY", CONFIG.tts_pause_hotkey
+        )
+        self.tts_back_hotkey = _string_setting(
+            config_data, "tts_back_hotkey", "LOCALFLOW_TTS_BACK_HOTKEY", CONFIG.tts_back_hotkey
+        )
+        self.tts_forward_hotkey = _string_setting(
+            config_data, "tts_forward_hotkey", "LOCALFLOW_TTS_FORWARD_HOTKEY", CONFIG.tts_forward_hotkey
+        )
+        self.tts_skip_hotkey = _string_setting(
+            config_data, "tts_skip_hotkey", "LOCALFLOW_TTS_SKIP_HOTKEY", CONFIG.tts_skip_hotkey
+        )
+        self.tts_seek_step_seconds = max(
+            0.25,
+            _float_setting(
+                config_data,
+                "tts_seek_step_seconds",
+                "LOCALFLOW_TTS_SEEK_STEP",
+                CONFIG.tts_seek_step_seconds,
+            ),
         )
         self.selection_format_default_target = CONFIG.selection_format_default_target
         self.selection_formatter_enabled = CONFIG.selection_formatter_enabled
@@ -264,7 +296,43 @@ class LocalFlowAgent:
             "LOCALFLOW_GHOST_MODE",
             CONFIG.ghost_mode,
         )
-        self.audio_controller = SystemAudioController()
+        self.ready_sound_enabled = _bool_setting(
+            config_data,
+            "ready_sound_enabled",
+            "LOCALFLOW_READY_SOUND",
+            CONFIG.ready_sound_enabled,
+        )
+        self.ready_sound_volume = max(
+            0.0,
+            min(
+                1.0,
+                _float_setting(
+                    config_data,
+                    "ready_sound_volume",
+                    "LOCALFLOW_READY_SOUND_VOLUME",
+                    CONFIG.ready_sound_volume,
+                ),
+            ),
+        )
+        self.audio_controller = SystemAudioController(lazy=True)
+
+    def play_ready_signal(self, duration_ms: int = 1150, from_booting: bool = False) -> None:
+        """Morph vortex into the pill with emerald green phosphor and play the ready chime."""
+        try:
+            if hasattr(self.overlay, "set_state"):
+                self.overlay.set_state("ready", duration_ms=duration_ms)
+        except Exception as exc:
+            log_debug(f"Ready pill animation skipped: {exc}")
+
+        if self.ready_sound_enabled and self.ready_sound_volume > 0.0:
+            # When morphing out of the live booting vortex, emerald bloom hits ~0.28s later;
+            # when starting fresh from hidden, it hits ~0.52s later.
+            chime_delay = 0.28 if from_booting else 0.52
+            play_ready_chime_async(
+                delay_s=chime_delay,
+                volume=self.ready_sound_volume,
+                should_cancel=lambda: (not self.running) or self.recorder.is_recording(),
+            )
 
     # ------------------------------------------------------------------
     # Recording lifecycle (called by hotkey callbacks)
@@ -291,7 +359,7 @@ class LocalFlowAgent:
             None
         """
         if self.recorder.start():
-            self.overlay.show()
+            self.overlay.show(translating=translate_mode)
             # Mute system audio to prevent background sources from interfering with mic
             self.audio_controller.mute_for_recording()
             # Record the trigger so on_release only auto-stops hold sessions.
@@ -329,7 +397,6 @@ class LocalFlowAgent:
         # clearing first means any later session sets its own source cleanly.
         self.recording_source = None
 
-        self.overlay.hide()
         # Restore previous system audio state (unmute if we muted it)
         self.audio_controller.restore_after_recording()
 
@@ -343,11 +410,25 @@ class LocalFlowAgent:
             effective_mode = self.mode
 
         if not audio_bytes:
+            self.overlay.hide()
             log_warning("No audio captured")
             self.format_mode_active = False
             self.translate_mode_active = False
             self.agent_mode_active = False
             return
+
+        if hasattr(self.overlay, "set_state"):
+            self.overlay.set_state("transcribing")
+        else:
+            self.overlay.hide()
+
+        from .api import process_audio_bytes
+        from .history import _save_successful_history
+        from .recovery import (
+            _discard_failed_recording_candidate,
+            _retain_failed_recording,
+            _save_failed_recording_candidate,
+        )
 
         failed_recording_path = _save_failed_recording_candidate(
             audio_bytes,
@@ -401,6 +482,7 @@ class LocalFlowAgent:
         final_text = result["text"]
         if final_text:
             self.paste_handler.paste_text(final_text)
+            self.overlay.hide()
             # Retain the returned text (NOT the audio) so a non-API loss can be
             # recovered later from the Recovery Console by copying saved text
             # without a new API call. The failed-recovery WAV candidate was
@@ -415,6 +497,7 @@ class LocalFlowAgent:
                 self.history_retention_hours,
             )
         else:
+            self.overlay.hide()
             log_warning("Final text is empty, skipping paste")
 
         self.format_mode_active = False
@@ -454,6 +537,26 @@ class LocalFlowAgent:
             log_debug(f"Overlay notification failed: {e}")
 
     # ------------------------------------------------------------------
+    # Highlight-to-TTS (Read highlighted text aloud via pill)
+    # ------------------------------------------------------------------
+
+    def read_selected_text(self, raw: bool = False) -> bool:
+        """Copy highlighted text anywhere on desktop and speak it through the TTS pipeline."""
+        try:
+            selected_text = self.paste_handler.copy_selection().strip()
+            if not selected_text:
+                log_warning("No selected text found to read aloud")
+                self.overlay.show_status("No selection", bg_color="#7a5a20", duration=1.0)
+                return False
+            log_info(f"Reading highlighted text ({len(selected_text)} chars)")
+            self.tts_player.speak_text(selected_text, raw=raw, source_label="Selected text")
+            return True
+        except Exception as exc:
+            log_error(f"Failed to read selected text: {exc}")
+            self.overlay.show_status("TTS failed", bg_color="#7a2e2e")
+            return False
+
+    # ------------------------------------------------------------------
     # Selected-text formatting
     # ------------------------------------------------------------------
 
@@ -473,6 +576,8 @@ class LocalFlowAgent:
                 log_warning("No selected text found to format")
                 self.overlay.show_status("No selection", bg_color="#7a5a20")
                 return False
+
+            from .api import _format_text
 
             self.overlay.show_status(action_label, bg_color="#24486b", duration=0)
             formatted_text = _format_text(selected_text, target, self.processing_mode)
@@ -529,35 +634,91 @@ class LocalFlowAgent:
         passing this agent instance so callbacks can access its state
         and methods without circular imports.
         """
+        from .hotkeys import setup_hotkey_listener
+
         return setup_hotkey_listener(self)
 
     # ------------------------------------------------------------------
     # Main event loop
     # ------------------------------------------------------------------
 
-    def run(self) -> None:
+    def run(
+        self,
+        *,
+        boot_pill_proc: Optional[subprocess.Popen] = None,
+        boot_started_at: Optional[float] = None,
+        instance_guard: Optional[SingleInstanceGuard] = None,
+    ) -> None:
         """Execute the main agent event loop.
 
-        The primary entry point for agent operation. Displays startup
-        information, ensures API key is configured, and sets up global
-        hotkey listeners. Then enters the main loop waiting for keyboard
-        interrupts or shutdown signals.
-
-        This method blocks until the agent is stopped via Ctrl+C or
-        other interruption mechanism.
-
-        Returns:
-            None: This method blocks indefinitely during operation.
-
-        Raises:
-            No exceptions are raised; KeyboardInterrupt is caught
-            for graceful shutdown.
+        Starts the native tray icon, global hotkeys, and background audio
+        warmers immediately in parallel with the pre-launched boot vortex,
+        then transitions the vortex smoothly into the ready green phosphor
+        pill + crystalline ready chime once armed.
         """
+        set_windows_app_user_model_id()
+
+        if instance_guard is None:
+            instance_guard = SingleInstanceGuard()
+            if not instance_guard.acquire():
+                log_info("LocalFlow is already running (check your system tray).")
+                notify_running_pill({"cmd": "state", "state": "ready", "duration_ms": 1350})
+                if self.ready_sound_enabled and self.ready_sound_volume > 0.0:
+                    t = play_ready_chime_async(delay_s=0.42, volume=self.ready_sound_volume)
+                    t.join(timeout=1.6)
+                return
+
         if not self.api_key:
             self.api_key = _ensure_api_key()
 
-        _cleanup_failed_recordings(self.failed_recordings_dir, self.failed_recordings_retention_hours)
-        _cleanup_history(self.history_dir, self.history_retention_hours)
+        adopted_boot_pill = False
+        if boot_pill_proc is not None and hasattr(self.overlay, "adopt_process"):
+            adopted_boot_pill = self.overlay.adopt_process(boot_pill_proc)
+
+        pid_file = CONFIG_DIR / "agent.pid"
+        try:
+            CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            pid_file.write_text(str(os.getpid()), encoding="utf-8")
+        except OSError:
+            pass
+
+        tray: Optional[WindowsTrayIcon] = None
+        if sys.platform == "win32":
+            def _request_quit() -> None:
+                log_info("Quit requested from system tray.")
+                self.running = False
+
+            tray = WindowsTrayIcon(
+                on_quit=_request_quit,
+                on_pause_tts=self.tts_player.toggle_pause,
+                on_stop_tts=self.tts_player.stop,
+                on_open_recovery=lambda: _open_recovery_console(self, open_browser=True),
+                hotkey_label=_pretty_hotkey(self.hotkey),
+                tts_hotkey_label=_pretty_hotkey(self.tts_hotkey),
+            )
+            if tray.start():
+                log_info("System tray icon active (click tray icon for color picker, autostart & quit)")
+
+        listener = self._setup_hotkey_listener()
+
+        # Warm up Core Audio (pycaw) on the exact serialized hotkey worker thread
+        # (COM thread safety) and prewarm numpy/sounddevice + disk cleanup in parallel.
+        from .hotkeys import _ensure_action_queue
+
+        _ensure_action_queue(self).put(self.audio_controller.ensure_initialized)
+
+        def _bg_housekeeping() -> None:
+            prewarm_audio_stack()
+            try:
+                from .recovery import _cleanup_failed_recordings
+                from .history import _cleanup_history
+
+                _cleanup_failed_recordings(self.failed_recordings_dir, self.failed_recordings_retention_hours)
+                _cleanup_history(self.history_dir, self.history_retention_hours)
+            except Exception as exc:
+                log_debug(f"Background cleanup skipped: {exc}")
+
+        threading.Thread(target=_bg_housekeeping, name="localflow-prewarm", daemon=True).start()
 
         log_info("=" * 60)
         log_info("LocalFlow Desktop Agent")
@@ -570,31 +731,35 @@ class LocalFlowAgent:
         log_info(f"Hotkey (selection format): {self.selection_format_hotkey}")
         log_info(f"Hotkey (toggle primary): {self.toggle_hotkey}")
         log_info(f"Hotkey (toggle secondary): {self.toggle_hotkey_secondary}")
+        log_info(
+            f"Hotkeys (TTS): read={self.tts_hotkey}  pause={self.tts_pause_hotkey}  "
+            f"seek={self.tts_back_hotkey}/{self.tts_forward_hotkey} (±{self.tts_seek_step_seconds:g}s)  "
+            f"skip={self.tts_skip_hotkey}"
+        )
         log_info(f"Mode: {self.mode}")
         log_info(f"Processing: {self.processing_mode}")
-        if self.save_failed_recordings:
-            log_info(
-                "Failed recording recovery: "
-                f"{self.failed_recordings_dir} "
-                f"(retention: {self.failed_recordings_retention_hours:g}h)"
-            )
-        else:
-            log_info("Failed recording recovery: disabled")
-        if self.save_history:
-            log_info(
-                "Transcript history: "
-                f"{self.history_dir} "
-                f"(retention: {self.history_retention_hours:g}h)"
-            )
-        else:
-            log_info("Transcript history: disabled")
         log_info("=" * 60)
-
-        listener = self._setup_hotkey_listener()
         log_info(f"Listening for hotkey: {self.hotkey}")
         log_info(f"Translation toggle: {self.translate_hotkey} (currently {'ON' if self.translate_mode_active else 'OFF'})")
         log_info("Press the hotkey to start recording, release to stop and transcribe.")
         log_info("Press Ctrl+C to exit.")
+
+        # Everything (tray + global hotkeys) is live! Let the compact booting
+        # vortex spin briefly so DX12 init + spin reads smoothly, then seamlessly
+        # morph into the emerald phosphor pill + crystalline ready ding.
+        def _finish_ready_transition() -> None:
+            if adopted_boot_pill and boot_started_at is not None:
+                min_spin = 0.90
+                remaining = min_spin - (time.monotonic() - boot_started_at)
+                if remaining > 0.0:
+                    time.sleep(remaining)
+            if self.running and not self.recorder.is_recording():
+                self.play_ready_signal(
+                    duration_ms=1150 if adopted_boot_pill else 1450,
+                    from_booting=adopted_boot_pill,
+                )
+
+        threading.Thread(target=_finish_ready_transition, name="localflow-ready-signal", daemon=True).start()
 
         try:
             while self.running:
@@ -603,7 +768,18 @@ class LocalFlowAgent:
             log_info("\nShutting down...")
         finally:
             self.running = False
+            if tray is not None:
+                tray.stop()
             listener.stop()
+            self.tts_player.stop(hide_pill=False)
+            if hasattr(self.overlay, "stop"):
+                self.overlay.stop()
+            try:
+                if pid_file.is_file() and pid_file.read_text(encoding="utf-8").strip() == str(os.getpid()):
+                    pid_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+            instance_guard.release()
             log_info("Agent stopped")
 
 
@@ -613,63 +789,14 @@ class LocalFlowAgent:
 
 
 def check_dependencies() -> None:
-    """Verify all required Python packages are installed.
+    """Verify required Python packages are installed using fast `find_spec` (<2 ms).
 
-    Performs import checks for all runtime dependencies and reports
-    any missing packages with installation instructions. Exits the
-    program with status 1 if dependencies are missing.
-
-    Key Technologies/APIs:
-        - importlib-style dynamic imports via try/except
-        - sys.exit: Program termination with error code
-
-    Returns:
-        None: Exits with code 1 if dependencies are missing.
-
-    Raises:
-        SystemExit: If any required dependency is not installed.
-
-    Example:
-        >>> check_dependencies()
-        # Exits silently if all dependencies present
-        # Or prints missing packages and exits with code 1
+    Avoids eagerly importing heavy packages (`numpy`, `sounddevice`, `pyautogui`,
+    `requests`) on desktop startup while still giving a clean error if anything
+    is missing from the environment.
     """
-    missing = []
-
-    try:
-        import numpy
-    except ImportError:
-        missing.append("numpy")
-
-    try:
-        import sounddevice
-    except ImportError:
-        missing.append("sounddevice")
-
-    try:
-        import scipy
-    except ImportError:
-        missing.append("scipy")
-
-    try:
-        import pyperclip
-    except ImportError:
-        missing.append("pyperclip")
-
-    try:
-        import pyautogui
-    except ImportError:
-        missing.append("pyautogui")
-
-    try:
-        import pynput
-    except ImportError:
-        missing.append("pynput")
-
-    try:
-        import requests
-    except ImportError:
-        missing.append("requests")
+    required = ("numpy", "sounddevice", "pyperclip", "pyautogui", "pynput", "requests")
+    missing = [mod for mod in required if importlib.util.find_spec(mod) is None]
 
     if missing:
         print("Missing dependencies:")
@@ -702,6 +829,9 @@ def _open_in_browser(html_path: Path) -> None:
 
 def _run_list_failed_recordings(agent: LocalFlowAgent) -> None:
     """Print retained failed recordings newest-first to stdout."""
+    from .recovery import _enumerate_failed_recordings
+    from .recovery_console import _format_age_short
+
     entries = _enumerate_failed_recordings(agent.failed_recordings_dir)
     if not entries:
         print("No retained failed recordings.")
@@ -753,6 +883,9 @@ def _run_list_history(agent: LocalFlowAgent) -> None:
     exists on disk. This listing mirrors ``--list-failed-recordings`` so the
     user can find the right ``--replay-history`` target.
     """
+    from .history import _enumerate_history
+    from .recovery_console import _format_age_short
+
     entries = _enumerate_history(agent.history_dir)
     if not entries:
         print("No saved successful transcripts.")
@@ -799,25 +932,164 @@ def _print_replay_result(result: dict) -> None:
 # ============================================
 
 
+def _open_recovery_console(agent: LocalFlowAgent, open_browser: bool = True) -> Path:
+    """Generate the local Recovery & History Console HTML and optionally open it."""
+    from .history import _enumerate_history
+    from .recovery import _enumerate_failed_recordings
+    from .recovery_console import generate_recovery_console
+
+    failed_entries = _enumerate_failed_recordings(agent.failed_recordings_dir)
+    history_entries = _enumerate_history(agent.history_dir)
+    html_path = generate_recovery_console(
+        failed_entries,
+        history_entries,
+        failed_dir=agent.failed_recordings_dir,
+        history_dir=agent.history_dir,
+        failed_retention_hours=agent.failed_recordings_retention_hours,
+        history_retention_hours=agent.history_retention_hours,
+    )
+    print(f"Recovery console written to: {html_path}")
+    print(
+        f"  Failed: {len(failed_entries)} (retry re-runs the API)  |  "
+        f"Successful: {len(history_entries)} (copy saved text, no API call)"
+    )
+    if open_browser:
+        _open_in_browser(html_path)
+    return html_path
+
+
+def _redirect_gui_streams() -> None:
+    """Redirect stdout/stderr to ~/.localflow/agent.log when launched windowlessly."""
+    # Under a Windows GUI-subsystem launcher (`localflow.exe` / `pythonw.exe`),
+    # stdout/stderr are either None or an invalid/non-TTY handle. Always attach
+    # them to ~/.localflow/agent.log so diagnostics and errors are preserved.
+    needs_redirect = (
+        sys.stdout is None
+        or sys.stderr is None
+        or (sys.platform == "win32" and not getattr(sys.stdout, "isatty", lambda: False)())
+    )
+    if not needs_redirect:
+        return
+    try:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        log_fh = open(CONFIG_DIR / "agent.log", "a", encoding="utf-8", buffering=1)
+        sys.stdout = log_fh
+        sys.stderr = log_fh
+    except OSError:
+        devnull = open(os.devnull, "w", encoding="utf-8")
+        if sys.stdout is None:
+            sys.stdout = devnull
+        if sys.stderr is None:
+            sys.stderr = devnull
+
+
+def _ancestor_pids() -> set[int]:
+    """Return this process's PID plus all ancestor PIDs (including uv shims)."""
+    pids = {os.getpid(), os.getppid()}
+    try:
+        import psutil  # installed on Windows via pycaw
+
+        for parent in psutil.Process(os.getpid()).parents():
+            pids.add(parent.pid)
+    except Exception:
+        pass
+    return pids
+
+
 def _stop_background_agent() -> None:
-    """Kill any running background LocalFlow agent process."""
-    import subprocess
+    """Stop any running background LocalFlow desktop/CLI agent and pill process."""
+    exclude_pids = _ancestor_pids()
+    stopped_any = False
+    pid_file = CONFIG_DIR / "agent.pid"
+
+    # First try graceful shutdown via the Windows tray host so the tray icon
+    # is cleanly removed via NIM_DELETE (no lingering ghost icon in the taskbar).
+    graceful_clean = False
+    if sys.platform == "win32" and request_graceful_tray_shutdown():
+        stopped_any = True
+        deadline = time.monotonic() + 2.5
+        while time.monotonic() < deadline:
+            probe = SingleInstanceGuard()
+            if probe.acquire():
+                probe.release()
+                graceful_clean = True
+                break
+            time.sleep(0.1)
+
+    # Ask any remaining GPU pill to exit cleanly.
+    notify_running_pill({"cmd": "quit"})
+
+    if not graceful_clean and pid_file.is_file():
+        try:
+            saved_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            if saved_pid and saved_pid not in exclude_pids:
+                if sys.platform == "win32":
+                    res = subprocess.run(
+                        ["taskkill", "/PID", str(saved_pid), "/T", "/F"],
+                        capture_output=True,
+                        text=True,
+                        creationflags=subprocess.CREATE_NO_WINDOW,
+                    )
+                    if res.returncode == 0:
+                        stopped_any = True
+                else:
+                    import signal
+                    os.kill(saved_pid, signal.SIGTERM)
+                    stopped_any = True
+        except Exception:
+            pass
+        finally:
+            pid_file.unlink(missing_ok=True)
+
     try:
         if sys.platform == "win32":
-            result = subprocess.run(
-                ["taskkill", "/IM", "localflow-agent.exe", "/F"],
-                capture_output=True, text=True,
+            target_names = (
+                {"localflow-pill.exe"}
+                if graceful_clean
+                else {"localflow.exe", "localflow-agent.exe", "localflow-pill.exe"}
             )
+            used_psutil = False
+            try:
+                import psutil
+
+                used_psutil = True
+                for proc in psutil.process_iter(["pid", "name"]):
+                    pid = proc.info.get("pid")
+                    name = (proc.info.get("name") or "").lower()
+                    if pid in exclude_pids or name not in target_names:
+                        continue
+                    try:
+                        proc.kill()
+                        stopped_any = True
+                    except Exception:
+                        pass
+            except ImportError:
+                pass
+
+            if not used_psutil:
+                fi_args: list[str] = []
+                for pid in sorted(exclude_pids):
+                    fi_args.extend(["/FI", f"PID ne {pid}"])
+                for image in sorted(target_names):
+                    res = subprocess.run(
+                        ["taskkill", *fi_args, "/IM", image, "/F"],
+                        capture_output=True,
+                        text=True,
+                        creationflags=subprocess.CREATE_NO_WINDOW,
+                    )
+                    if res.returncode == 0 and "SUCCESS" in (res.stdout or ""):
+                        stopped_any = True
         else:
-            result = subprocess.run(
-                ["pkill", "-f", "localflow-agent"],
-                capture_output=True, text=True,
-            )
-        if result.returncode == 0:
-            print("LocalFlow agent stopped.")
-        else:
-            print("No running LocalFlow agent found.")
+            for pattern in ("localflow-agent", "localflow-pill"):
+                res = subprocess.run(["pkill", "-f", pattern], capture_output=True, text=True)
+                if res.returncode == 0:
+                    stopped_any = True
     except FileNotFoundError:
+        pass
+
+    if stopped_any:
+        print("LocalFlow agent stopped.")
+    else:
         print("No running LocalFlow agent found.")
 
 
@@ -842,7 +1114,12 @@ def _print_diagnostics() -> None:
     print("=" * 50)
     print(f"  Python:        {sys.version.split()[0]} ({sys.executable})")
     print(f"  Platform:      {platform.platform()}")
+    gui_exe, _ = find_gui_launcher()
     print(f"  localflow-agent: {shutil.which('localflow-agent') or 'NOT FOUND in PATH'}")
+    print(f"  localflow (GUI): {gui_exe}")
+    print(f"  localflow-pill:  {find_pill_binary() or 'NOT BUILT (fallback Tk overlay)'}")
+    print(f"  Desktop app:   {'INSTALLED (Start Menu / launcher)' if is_desktop_app_installed() else 'not installed (run --install-app)'}")
+    print(f"  Autostart:     {'ENABLED' if is_autostart_enabled() else 'off (enable via tray or --autostart on)'}")
     print(f"  Config file:   {os.path.expanduser('~/.localflow/config.json')}")
     print(f"  Log file:      {os.path.expanduser('~/.localflow/agent.log')}")
     print(f"  Failed dir:    {os.path.expanduser('~/.localflow/failed-recordings')}")
@@ -868,6 +1145,25 @@ def _print_diagnostics() -> None:
         print("  [skip]  voiceuse (agent mode disabled)")
     print()
 
+    # Wake-word / clap activation status
+    print("Wake-word activation:")
+    print(f"  wake_word_enabled:    {CONFIG.wake_word_enabled}")
+    print(f"  wake_word_start_mode: {CONFIG.wake_word_start_mode}")
+    print(f"  wake_word_stop_mode:  {CONFIG.wake_word_stop_mode}")
+    print(f"  dictation phrase:     {CONFIG.wake_word_dictation_phrase!r}")
+    print(f"  agent phrase:         {CONFIG.wake_word_agent_phrase!r}")
+    print(f"  stop phrase:          {CONFIG.wake_word_stop_phrase!r}")
+    print(f"  timeout (s):          {CONFIG.wake_word_timeout_seconds}")
+    print(f"  clap_enabled:         {CONFIG.clap_enabled}")
+    print(f"  clap threshold (dBFS):{CONFIG.clap_threshold_db}")
+    print(f"  clap window (ms):     {CONFIG.clap_window_ms}")
+    try:
+        import openwakeword  # noqa: F401
+        print("  [OK]    openwakeword installed")
+    except ImportError:
+        print("  [skip]  openwakeword (install with: pip install localflow-agent[wake])")
+    print()
+
     # Audio device
     try:
         import sounddevice as sd
@@ -883,15 +1179,19 @@ def _print_diagnostics() -> None:
     # Background process check (Windows)
     if sys.platform == "win32":
         try:
-            result = subprocess.run(
-                ["tasklist", "/FI", "IMAGENAME eq localflow-agent.exe"],
-                capture_output=True, text=True,
-            )
-            if "localflow-agent.exe" in result.stdout:
-                print("Background agent: RUNNING")
+            running_lines = []
+            for img in ("localflow.exe", "localflow-agent.exe", "localflow-pill.exe"):
+                result = subprocess.run(
+                    ["tasklist", "/FI", f"IMAGENAME eq {img}"],
+                    capture_output=True, text=True,
+                )
                 for line in result.stdout.splitlines():
-                    if "localflow-agent.exe" in line:
-                        print(f"  {line.strip()}")
+                    if img.lower() in line.lower():
+                        running_lines.append(line.strip())
+            if running_lines:
+                print("Background agent: RUNNING")
+                for line in running_lines:
+                    print(f"  {line}")
             else:
                 print("Background agent: NOT RUNNING")
         except Exception as e:
@@ -925,6 +1225,8 @@ def _print_background_banner(agent: "LocalFlowAgent") -> None:
         ("format_hotkey", "Format mode (outlines, lists)"),
         ("translate_hotkey", "Translation toggle"),
         ("toggle_hotkey", "Toggle dictation mode"),
+        ("tts_hotkey", "Read highlighted text aloud (TTS)"),
+        ("tts_pause_hotkey", "Pause / resume speech"),
     ]
     for attr, label in hotkey_info:
         hk = getattr(agent, attr, None)
@@ -940,6 +1242,9 @@ def _print_background_banner(agent: "LocalFlowAgent") -> None:
             print(f"    {_pretty_hotkey(agent_hk):<16} Voice agent (not installed)")
 
     print()
+    if sys.platform == "win32":
+        print("  Look for the LocalFlow icon in your Windows System Tray (or Start Menu).")
+        print()
     print(f"  To change hotkeys, edit:")
     print(f"    {config_path}")
     print()
@@ -949,7 +1254,8 @@ def _print_background_banner(agent: "LocalFlowAgent") -> None:
         print("  Install: pip install localflow-agent[agent]")
         print()
 
-    print("  To stop:        localflow-agent --stop")
+    print("  Color picker:   localflow-agent --color-picker")
+    print("  To stop:        localflow-agent --stop  (or Quit from system tray)")
     print("  For debugging:  localflow-agent --foreground")
     print()
 
@@ -979,12 +1285,25 @@ def _launch_in_background() -> None:
     extra_args = [a for a in sys.argv[1:] if a not in ("--stop",)]
 
     if sys.platform == "win32":
-        # Match whispr-flow.ps1: a single Start-Process that launches the
-        # python agent in a hidden window. Hidden is fine here because
-        # the *python* process still runs in a real interactive desktop
-        # session (it's only the parent powershell that's hidden). The
-        # previous double-wrap with inner/outer powershell + log redirect
-        # made this fragile and caused silent failures.
+        # Prefer the windowless GUI launcher (`localflow.exe` or `pythonw.exe`)
+        # directly — instant startup, zero PowerShell overhead, zero console flash.
+        gui_exe, prefix_args = find_gui_launcher()
+        if gui_exe.lower().endswith(("localflow.exe", "pythonw.exe")):
+            cmd = [gui_exe, *prefix_args, *extra_args]
+            subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
+                creationflags=(
+                    subprocess.CREATE_NO_WINDOW
+                    | subprocess.DETACHED_PROCESS
+                    | subprocess.CREATE_NEW_PROCESS_GROUP
+                ),
+            )
+            return
+
+        # Fallback if neither localflow.exe nor pythonw.exe was found.
         child_cmd_str = "localflow-agent --foreground"
         if extra_args:
             child_cmd_str += " " + " ".join(extra_args)
@@ -1014,6 +1333,70 @@ def _launch_in_background() -> None:
 
 
 
+def _run_wake_word_listener() -> None:
+    """Run the always-listening wake-word + clap listener.
+
+    Constructs a LocalFlowAgent (without registering its hotkeys — we
+    drive _start_recording / _stop_recording directly from the
+    WakeListener callbacks) and wires its on_start / on_stop to the
+    listener's signals. The agent's full pipeline is reused as-is:
+    overlay, audio controller, failed-recording lifecycle, API call,
+    paste, history save.
+
+    To stop: press Ctrl+C in this terminal, or run
+    `localflow-agent --stop` from another terminal (the latter only
+    works if the agent is also installed as a background service,
+    which --wake-word is not — so use Ctrl+C).
+    """
+    from .config import log_error, log_info
+    from .wake_listener import WakeListener
+
+    agent = LocalFlowAgent()
+
+    def on_start(mode: str) -> None:
+        agent_mode = (mode == "agent")
+        try:
+            agent._start_recording(agent_mode=agent_mode, source="wake_word")
+        except Exception as exc:
+            log_error(f"WakeListener on_start failed: {exc}")
+
+    def on_stop() -> None:
+        # Only stop if WE started a recording. The hotkey path is
+        # disabled in this subcommand (we never call agent.run()) so
+        # recording_source is guaranteed to be "wake_word" or None.
+        if agent.recording_source != "wake_word":
+            return
+        try:
+            agent._stop_recording()
+        except Exception as exc:
+            log_error(f"WakeListener on_stop failed: {exc}")
+
+    listener = WakeListener(on_start=on_start, on_stop=on_stop)
+
+    if not listener.start():
+        log_error(
+            "Failed to start wake-word listener. Check config and run "
+            "`localflow-agent --diag` for details."
+        )
+        sys.exit(1)
+
+    print()
+    print("  LocalFlow wake-word listener is running.")
+    print(f"    Start: {listener._start_mode}   Stop: {listener._stop_mode}   Timeout: {listener._timeout_s}s")
+    print()
+    print("  To stop:  Ctrl+C in this terminal")
+    print()
+
+    try:
+        while True:
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        listener.stop()
+        log_info("Wake-word listener shut down.")
+
+
 def main() -> None:
     """Application entry point.
 
@@ -1034,8 +1417,6 @@ def main() -> None:
         $ localflow-agent
         # Agent starts and runs until interrupted
     """
-    check_dependencies()
-
     parser = argparse.ArgumentParser(description="LocalFlow desktop agent")
     parser.add_argument(
         "--format-selection",
@@ -1122,7 +1503,105 @@ def main() -> None:
         action="store_true",
         help="Run the first-run setup wizard: prompts for your Groq API key, offers to install the voice-agent extra, and validates that everything is wired up. Idempotent — safe to re-run.",
     )
+    parser.add_argument(
+        "--wake-word",
+        action="store_true",
+        help="Run the wake-word / clap listener (hands-free dictation activation). "
+             "Configure phrases and toggles via ~/.localflow/config.json or `localflow-agent --setup`.",
+    )
+    parser.add_argument(
+        "--color-picker",
+        "--pill-colors",
+        dest="color_picker",
+        action="store_true",
+        help="Open the local HTML pill color & chord customizer (saves to ~/.localflow/pill-theme.json and updates the live pill).",
+    )
+    parser.add_argument(
+        "--read-selection",
+        action="store_true",
+        help="Read the currently highlighted text aloud through the TTS pipeline and exit.",
+    )
+    parser.add_argument(
+        "--pill-demo",
+        action="store_true",
+        help="Launch the native GPU shader pill in demo mode cycling through states (hover during TTS to test the timeline scrubber).",
+    )
+    parser.add_argument(
+        "--desktop",
+        action="store_true",
+        help="Run directly as a windowless desktop app with system tray (used by the Start Menu / `localflow` GUI launcher).",
+    )
+    parser.add_argument(
+        "--install-app",
+        action="store_true",
+        help="Install OS-native Start Menu / desktop launcher shortcuts and app icon, then exit.",
+    )
+    parser.add_argument(
+        "--uninstall-app",
+        action="store_true",
+        help="Remove Start Menu / desktop launcher shortcuts and autostart registration, then exit.",
+    )
+    parser.add_argument(
+        "--autostart",
+        choices=["on", "off"],
+        help="Enable or disable automatic LocalFlow launch when you sign in.",
+    )
+    parser.add_argument(
+        "--no-install-app",
+        action="store_true",
+        help="Skip automatic first-run Start Menu / desktop shortcut registration.",
+    )
     args = parser.parse_args()
+
+    if args.install_app:
+        res = install_desktop_app(
+            autostart=(True if args.autostart == "on" else False if args.autostart == "off" else None)
+        )
+        print(f"LocalFlow desktop app installed ({res['platform']}):")
+        for item in res.get("created") or []:
+            print(f"  + {item}")
+        if res.get("icon"):
+            print(f"  icon: {res['icon']}")
+        if res.get("autostart"):
+            state_lbl = "enabled" if res["autostart"].get("enabled") else "disabled"
+            print(f"  autostart: {state_lbl} ({res['autostart'].get('path')})")
+        sys.exit(0)
+
+    if args.uninstall_app:
+        res = uninstall_desktop_app()
+        if res.get("removed"):
+            print("Removed LocalFlow desktop integration:")
+            for item in res["removed"]:
+                print(f"  - {item}")
+        else:
+            print("No LocalFlow desktop shortcuts found.")
+        sys.exit(0)
+
+    if args.autostart is not None:
+        enabled = args.autostart == "on"
+        res = set_autostart(enabled)
+        print(f"Start on login {'enabled' if enabled else 'disabled'}: {res['path']}")
+        sys.exit(0)
+
+    if args.color_picker:
+        from .pill_customizer import run_color_picker
+
+        run_color_picker(
+            open_browser=not args.no_open,
+            auto_close_on_tab_exit=bool(args.desktop or sys.stdin is None),
+        )
+        sys.exit(0)
+
+    if args.pill_demo:
+        pill_bin = find_pill_binary()
+        if not pill_bin:
+            print("localflow-pill binary not found. Build it with: cd pill && cargo build --release")
+            sys.exit(1)
+        run_kwargs: dict = {"check": False}
+        if sys.platform == "win32" and (args.desktop or sys.stdin is None):
+            run_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        subprocess.run([str(pill_bin), "--demo"], **run_kwargs)
+        sys.exit(0)
 
     if args.stop:
         _stop_background_agent()
@@ -1132,30 +1611,24 @@ def main() -> None:
         _print_diagnostics()
         sys.exit(0)
 
+    check_dependencies()
+
     if args.setup:
+        from .setup_wizard import _run_setup_wizard
+
+        if not args.no_install_app:
+            ensure_desktop_app_installed()
         _run_setup_wizard()
         sys.exit(0)
+
+    if args.wake_word:
+        _run_wake_word_listener()
+        return
 
     agent = LocalFlowAgent()
 
     if args.recover:
-        failed_entries = _enumerate_failed_recordings(agent.failed_recordings_dir)
-        history_entries = _enumerate_history(agent.history_dir)
-        html_path = generate_recovery_console(
-            failed_entries,
-            history_entries,
-            failed_dir=agent.failed_recordings_dir,
-            history_dir=agent.history_dir,
-            failed_retention_hours=agent.failed_recordings_retention_hours,
-            history_retention_hours=agent.history_retention_hours,
-        )
-        print(f"Recovery console written to: {html_path}")
-        print(
-            f"  Failed: {len(failed_entries)} (retry re-runs the API)  |  "
-            f"Successful: {len(history_entries)} (copy saved text, no API call)"
-        )
-        if not args.no_open:
-            _open_in_browser(html_path)
+        _open_recovery_console(agent, open_browser=not args.no_open)
         sys.exit(0)
 
     if args.list_failed_recordings:
@@ -1167,12 +1640,16 @@ def main() -> None:
         sys.exit(0)
 
     if args.replay_history:
+        from .history import _replay_history
+
         # No API key required: the text is already on disk.
         result = _replay_history(Path(args.replay_history), paste=args.paste, paste_handler=agent.paste_handler)
         _print_replay_result(result)
         sys.exit(0 if result.get("success") else 1)
 
     if args.retry_latest_failed or args.retry_failed_recording:
+        from .recovery import _retry_failed_recording, _retry_latest_failed
+
         if not agent.api_key:
             agent.api_key = _ensure_api_key()
         if args.retry_failed_recording:
@@ -1196,6 +1673,16 @@ def main() -> None:
         _print_retry_result(result)
         sys.exit(0 if result.get("success") else 1)
 
+    if args.read_selection:
+        ok = agent.read_selected_text()
+        if ok:
+            # Wait for background synthesis + playback to complete before exiting.
+            time.sleep(0.4)
+            while agent.tts_player.is_active or agent.overlay._last_state in ("refining", "speaking", "paused"):
+                time.sleep(0.15)
+        agent.overlay.stop()
+        sys.exit(0 if ok else 1)
+
     if args.format_selection:
         target = args.format_target
         if args.choose_format:
@@ -1207,12 +1694,88 @@ def main() -> None:
     if args.ghost:
         agent.ghost_mode = True
 
-    if not args.foreground:
-        _print_background_banner(agent)
-        _launch_in_background()
-        sys.exit(0)
+    if not args.no_install_app:
+        ensure_desktop_app_installed()
 
-    agent.run()
+    if args.desktop or args.foreground:
+        boot_proc = getattr(main, "_boot_pill_proc", None)
+        boot_t0 = getattr(main, "_boot_started_at", None)
+        guard = getattr(main, "_boot_instance_guard", None)
+        main._boot_pill_proc = None  # type: ignore[attr-defined]
+        main._boot_started_at = None  # type: ignore[attr-defined]
+        main._boot_instance_guard = None  # type: ignore[attr-defined]
+        agent.run(boot_pill_proc=boot_proc, boot_started_at=boot_t0, instance_guard=guard)
+        return
+
+    # Check if another instance is already active before spawning a detached child.
+    probe = SingleInstanceGuard()
+    if not probe.acquire():
+        print("LocalFlow is already running (check your system tray). Run `localflow-agent --stop` to stop it.")
+        notify_running_pill({"cmd": "state", "state": "ready", "duration_ms": 1350})
+        sys.exit(0)
+    probe.release()
+
+    _print_background_banner(agent)
+    _launch_in_background()
+    sys.exit(0)
+
+
+_NON_AGENT_FLAGS = {
+    "--stop",
+    "--color-picker",
+    "--pill-colors",
+    "--recover",
+    "--pill-demo",
+    "--install-app",
+    "--uninstall-app",
+    "--autostart",
+    "--diag",
+    "--setup",
+    "--wake-word",
+    "--read-selection",
+    "--format-selection",
+    "--list-failed-recordings",
+    "--list-history",
+    "--replay-history",
+    "--retry-latest-failed",
+    "--retry-failed-recording",
+    "-h",
+    "--help",
+}
+
+
+def desktop_main() -> None:
+    """GUI-script entry point for the windowless ``localflow`` desktop app.
+
+    Referenced by ``pyproject.toml`` under ``[project.gui-scripts]`` as
+    ``localflow = "localflow_agent:desktop_main"``. On Windows, Python packaging
+    tools emit a native GUI-subsystem ``localflow.exe`` (no console window flash).
+    """
+    _redirect_gui_streams()
+    set_windows_app_user_model_id()
+    argv = list(sys.argv[1:])
+
+    # If launching the main desktop agent, immediately acquire the single-instance
+    # guard and spawn `localflow-pill --booting` in parallel BEFORE initializing
+    # Python subsystems, so the compact optical vortex appears right away!
+    is_agent_launch = not any(a in _NON_AGENT_FLAGS for a in argv)
+    if is_agent_launch:
+        guard = SingleInstanceGuard()
+        if not guard.acquire():
+            log_info("LocalFlow is already running (check your system tray).")
+            notify_running_pill({"cmd": "state", "state": "ready", "duration_ms": 1350})
+            if CONFIG.ready_sound_enabled and CONFIG.ready_sound_volume > 0.0:
+                t = play_ready_chime_async(delay_s=0.38, volume=CONFIG.ready_sound_volume)
+                t.join(timeout=1.4)
+            return
+        main._boot_instance_guard = guard  # type: ignore[attr-defined]
+        main._boot_started_at = time.monotonic()  # type: ignore[attr-defined]
+        main._boot_pill_proc = prelaunch_booting_pill()  # type: ignore[attr-defined]
+
+    if "--desktop" not in argv:
+        argv.insert(0, "--desktop")
+    sys.argv = [sys.argv[0] if sys.argv else "localflow"] + argv
+    main()
 
 
 def recover_main() -> None:

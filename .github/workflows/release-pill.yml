@@ -1,0 +1,94 @@
+name: Release LocalFlow Pill Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create/update (e.g. v1.1.0)"
+        required: true
+        default: "v1.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-pill:
+    name: Build localflow-pill (${{ matrix.asset }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            asset: localflow-pill-windows-x86_64.exe
+            bin: target/release/localflow-pill.exe
+          - os: ubuntu-22.04
+            asset: localflow-pill-linux-x86_64
+            bin: target/release/localflow-pill
+          - os: macos-latest
+            asset: localflow-pill-macos-arm64
+            bin: target/release/localflow-pill
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux GUI/Wayland/X11 build headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxi-dev libxcursor-dev libxrandr-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: pill
+
+      - name: Run pill unit tests
+        working-directory: pill
+        run: cargo test
+
+      - name: Build release binary
+        working-directory: pill
+        run: cargo build --release
+
+      - name: Stage release artifact
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "pill/${{ matrix.bin }}" "dist/${{ matrix.asset }}"
+          ls -lh "dist/${{ matrix.asset }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-pill
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          ls -lh dist/
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* \
+              --title "LocalFlow $TAG" \
+              --notes "Prebuilt native GPU shader pill binaries (`localflow-pill`) for Windows, Linux, and macOS, installed automatically by LocalFlow's install scripts."
+          fi

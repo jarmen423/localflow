@@ -17,14 +17,14 @@
 **Opción A / Option A: Descargar ZIP (Más Fácil / Easiest)**
 
 **Español:**
-1. Ve a: https://github.com/jarmen423/whispr_flow_clone_opus (o donde esté el repositorio)
+1. Ve a: https://github.com/jarmen423/localflow (o donde esté el repositorio)
 2. Haz clic en el botón verde **"Code"**
 3. Haz clic en **"Download ZIP"**
 4. Extrae el ZIP a una carpeta (ej: `C:\LocalFlow` o `C:\Users\TuNombre\LocalFlow`)
 5. ¡Recuerda esta ubicación!
 
 **English:**
-1. Go to: https://github.com/jarmen423/whispr_flow_clone_opus (or wherever this repo is)
+1. Go to: https://github.com/jarmen423/localflow (or wherever this repo is)
 2. Click the green **"Code"** button
 3. Click **"Download ZIP"**
 4. Extract the ZIP to a folder (e.g., `C:\LocalFlow` or `C:\Users\YourName\LocalFlow`)
@@ -35,7 +35,7 @@
 ```powershell
 # Clonar a tu ubicación deseada / Clone to your desired location
 cd C:\Users\TuNombre
-git clone https://github.com/jarmen423/whispr_flow_clone_opus.git LocalFlow
+git clone https://github.com/jarmen423/localflow.git LocalFlow
 cd LocalFlow
 ```
 

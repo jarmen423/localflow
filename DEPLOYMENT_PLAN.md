@@ -31,7 +31,7 @@ git commit -m "refactor: hosted API + BYOK architecture
 git push origin main
 ```
 
-Vercel is connected to `jarmen423/whispr_flow_clone_opus` and auto-deploys on push.
+Vercel is connected to `jarmen423/localflow` and auto-deploys on push.
 
 ---
 

@@ -39,6 +39,9 @@ export type RefinementMode = "developer" | "concise" | "professional" | "raw" | 
 export type RefineOperation = "dictation_refine" | "text_format";
 export type FormatTarget = "markdown" | "json" | "jsonl" | "csv" | "cleanup";
 
+export type RefineProvider = "groq" | "cerebras" | "ollama";
+export const REFINE_PROVIDERS: readonly RefineProvider[] = ["groq", "cerebras", "ollama"];
+
 export interface RefineRequest {
   text: string;
   operation?: RefineOperation;
@@ -46,6 +49,12 @@ export interface RefineRequest {
   formatTarget?: FormatTarget;
   processingMode?: "cloud" | "networked-local" | "local";
   translated?: boolean;
+  /** LLM provider to refine with. Omit for the legacy mode-based choice. */
+  refineProvider?: RefineProvider;
+  /** User's own Groq key (BYOK). Same key the agent sends to /transcribe. */
+  apiKey?: string;
+  /** User's own Cerebras key (BYOK). */
+  cerebrasApiKey?: string;
 }
 
 export interface RefineResponse {
@@ -54,6 +63,7 @@ export interface RefineResponse {
   originalWordCount?: number;
   refinedWordCount?: number;
   processingMode?: "cloud" | "networked-local" | "local";
+  provider?: RefineProvider;
   error?: string;
   details?: string;
 }

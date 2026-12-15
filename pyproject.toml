@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "localflow-agent"
 version = "1.0.1"
-description = "LocalFlow desktop agent — system-wide dictation via global hotkeys."
+description = "LocalFlow desktop app — system-wide dictation, highlight-to-speech, and GPU shader pill."
 readme = "agent/README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -30,7 +30,7 @@ dependencies = [
     "pyperclip>=1.8.2",
     "pyautogui>=0.9.54",
     "python-dotenv>=1.0.0",
-    "pycaw>=20240210",  # Windows Core Audio control (master volume mute) for auto-mute during dictation
+    "pycaw>=20240210; sys_platform == 'win32'",  # Windows Core Audio control (master volume mute) for auto-mute during dictation
 ]
 
 [project.optional-dependencies]
@@ -56,13 +56,25 @@ agent = [
     "pygame>=2.5.0",
 ]
 
+# Wake-word activation (openWakeWord-based phrase detection). Optional —
+# dictation-only users do not need this. Install with:
+#     pip install localflow-agent[wake]
+# Combined with agent mode:
+#     pip install localflow-agent[wake,agent]
+wake = [
+    "openwakeword>=0.6.0",
+]
+
 [project.scripts]
 localflow-agent = "localflow_agent:main"
 localflow-recover = "localflow_agent:recover_main"
 
+[project.gui-scripts]
+localflow = "localflow_agent:desktop_main"
+
 [project.urls]
 Homepage = "https://dictate.agentmemorylabs.com"
-Repository = "https://github.com/jarmen423/whispr_flow_clone_opus"
+Repository = "https://github.com/jarmen423/localflow"
 
 [tool.hatch.build.targets.wheel]
 packages = ["agent/localflow_agent"]
@@ -70,6 +82,7 @@ packages = ["agent/localflow_agent"]
 [tool.hatch.build.targets.sdist]
 include = [
     "agent/localflow_agent",
+    "agent/localflow_agent/assets",
     "agent/README.md",
     "agent/requirements.txt",
     "agent/version.txt",

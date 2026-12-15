@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     LocalFlow Desktop Agent Installer for Windows.
@@ -21,9 +21,10 @@
 #>
 
 $ErrorActionPreference = "Stop"
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }
 
 # Configuration
-$RepoUrl = "https://github.com/jarmen423/whispr_flow_clone_opus.git"
+$RepoUrl = "https://github.com/jarmen423/localflow.git"
 $InstallDir = "$env:USERPROFILE\.localflow\localflow"
 
 function Write-Step($msg) { Write-Host "==> $msg" -ForegroundColor Cyan }
@@ -89,46 +90,71 @@ Write-Step "Installing agent via uv (this may take a minute on first run)..."
 uv tool install --editable --force .
 Write-Ok "Agent installed"
 
-# Refresh PATH so the new console scripts resolve in this session.
+# Refresh PATH so the new scripts resolve in this session.
+$LocalBin = "$env:USERPROFILE\.local\bin"
 $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
-if ($UserPath -and ($UserPath -notlike "*$env:USERPROFILE\.local\bin*")) {
-    [Environment]::SetEnvironmentVariable("Path", "$UserPath;$env:USERPROFILE\.local\bin", "User")
-    $env:Path = "$env:Path;$env:USERPROFILE\.local\bin"
+if (-not $UserPath) {
+    [Environment]::SetEnvironmentVariable("Path", $LocalBin, "User")
+} elseif ($UserPath -notlike "*$LocalBin*") {
+    [Environment]::SetEnvironmentVariable("Path", "$UserPath;$LocalBin", "User")
+}
+if ($env:Path -notlike "*$LocalBin*") {
+    $env:Path = "$LocalBin;$env:Path"
 }
 
-# Locate the uv-installed console scripts so the shortcuts point at them.
 $AgentExe = (Get-Command localflow-agent -ErrorAction SilentlyContinue).Source
-$RecoverExe = (Get-Command localflow-recover -ErrorAction SilentlyContinue).Source
-if (-not $AgentExe) {
-    # Fall back to the uv bin directory directly.
-    $UvBin = & uv tool dir 2>$null
-    if ($UvBin) { $AgentExe = Join-Path $UvBin "localflow-agent.exe" }
+if (-not $AgentExe -and (Test-Path "$LocalBin\localflow-agent.exe")) {
+    $AgentExe = "$LocalBin\localflow-agent.exe"
 }
-Write-Ok "Console command: localflow-agent"
-Write-Ok "Console command: localflow-recover"
+Write-Ok "Desktop app launcher: localflow (windowless GUI)"
+Write-Ok "Console commands:     localflow-agent, localflow-recover"
 
-# --- Create Start Menu shortcuts ---
-Write-Step "Creating Start Menu shortcuts..."
-$WshShell = New-Object -ComObject WScript.Shell
-$StartMenuDir = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\LocalFlow"
-if (-not (Test-Path $StartMenuDir)) {
-    New-Item -ItemType Directory -Path $StartMenuDir -Force | Out-Null
+# --- Install native GPU shader pill binary (localflow-pill.exe) ---
+Write-Step "Installing native GPU shader pill (localflow-pill)..."
+New-Item -ItemType Directory -Path $LocalBin -Force | Out-Null
+$PillDest = Join-Path $LocalBin "localflow-pill.exe"
+$PillUrl = "https://github.com/jarmen423/localflow/releases/latest/download/localflow-pill-windows-x86_64.exe"
+$PillReady = $false
+try {
+    $PillTmp = "$PillDest.tmp"
+    Invoke-WebRequest -Uri $PillUrl -OutFile $PillTmp -UseBasicParsing -TimeoutSec 45
+    if ((Test-Path $PillTmp) -and ((Get-Item $PillTmp).Length -gt 200000)) {
+        Move-Item -Path $PillTmp -Destination $PillDest -Force
+        $PillReady = $true
+        Write-Ok "Installed prebuilt GPU shader pill: $PillDest"
+    } else {
+        Remove-Item $PillTmp -Force -ErrorAction SilentlyContinue
+    }
+} catch {
+    Remove-Item "$PillDest.tmp" -Force -ErrorAction SilentlyContinue
+}
+if (-not $PillReady) {
+    if ((Get-Command cargo -ErrorAction SilentlyContinue) -and (Test-Path "$InstallDir\pill\build-win.ps1")) {
+        Write-Warn "Prebuilt pill download unavailable; building locally with Cargo..."
+        try {
+            & "$InstallDir\pill\build-win.ps1" -Jobs 2
+            if (Test-Path $PillDest) {
+                $PillReady = $true
+                Write-Ok "Built GPU shader pill locally: $PillDest"
+            }
+        } catch {
+            Write-Warn "Local pill build failed: $_"
+        }
+    }
+}
+if (-not $PillReady) {
+    Write-Warn "GPU shader pill binary not installed (will fall back to basic Tkinter overlay)."
 }
 
+# --- Register LocalFlow in the Windows Start Menu with custom icon ---
+Write-Step "Registering LocalFlow desktop app in Start Menu..."
 if ($AgentExe -and (Test-Path $AgentExe)) {
-    $Shortcut = $WshShell.CreateShortcut("$StartMenuDir\LocalFlow Agent.lnk")
-    $Shortcut.TargetPath = $AgentExe
-    $Shortcut.WorkingDirectory = "$env:USERPROFILE"
-    $Shortcut.Save()
+    & $AgentExe --install-app
+    Write-Ok "Start Menu app registered (search 'LocalFlow' in Start)"
+} else {
+    Write-Warn "Could not locate localflow-agent.exe to register Start Menu shortcuts."
+    Write-Warn "Run 'localflow-agent --install-app' after restarting your terminal."
 }
-
-if ($RecoverExe -and (Test-Path $RecoverExe)) {
-    $RecoverShortcut = $WshShell.CreateShortcut("$StartMenuDir\LocalFlow Recovery.lnk")
-    $RecoverShortcut.TargetPath = $RecoverExe
-    $RecoverShortcut.WorkingDirectory = "$env:USERPROFILE"
-    $RecoverShortcut.Save()
-}
-Write-Ok "Start Menu shortcuts created"
 
 # --- Anonymous install ping (no PII, fails silently) ---
 try {
@@ -143,11 +169,12 @@ Write-Host "============================================" -ForegroundColor Green
 Write-Host "  Installation Complete!" -ForegroundColor Green
 Write-Host "============================================" -ForegroundColor Green
 Write-Host ""
-Write-Host "Start the agent:"
-Write-Host "  localflow-agent           (after restarting terminal)" -ForegroundColor Cyan
-Write-Host "Or find it in your Start Menu: LocalFlow > LocalFlow Agent" -ForegroundColor Cyan
+Write-Host "Launch LocalFlow (no terminal required!):"
+Write-Host "  Open Start Menu and search:  LocalFlow" -ForegroundColor Cyan
+Write-Host "  (Runs silently in your Windows System Tray — right-click tray icon to enable 'Start with Windows'.)" -ForegroundColor Gray
+Write-Host "  Or from terminal:            localflow-agent" -ForegroundColor Gray
 Write-Host ""
-Write-Host "Hotkeys (hold to record, release to paste):"
+Write-Host "Dictation hotkeys (hold to record, release to paste):"
 Write-Host "  Alt+L  - Raw dictation" -ForegroundColor Gray
 Write-Host "  Alt+M  - AI formatting (outlines, lists)" -ForegroundColor Gray
 Write-Host "  Alt+T  - Translate mode (speak any language -> English)" -ForegroundColor Gray
@@ -156,9 +183,17 @@ Write-Host "  Alt+.  - Toggle dictation (press once to start, again to stop)" -F
 Write-Host "  Alt+J  - Format selected text" -ForegroundColor Gray
 Write-Host "  Alt+N  - Cleanup selected text" -ForegroundColor Gray
 Write-Host ""
+Write-Host "Highlight-to-Speech (TTS) & Pill:"
+Write-Host "  Alt+R       - Read highlighted text aloud" -ForegroundColor Gray
+Write-Host "  Alt+P       - Pause / resume speech" -ForegroundColor Gray
+Write-Host "  Alt+[ / ]   - Seek back / forward 1 second" -ForegroundColor Gray
+Write-Host "  Alt+X       - Stop / skip speech" -ForegroundColor Gray
+Write-Host "  Customize pill colors: Start Menu > LocalFlow > LocalFlow Color Picker" -ForegroundColor Cyan
+Write-Host "    (or run: localflow-agent --color-picker)" -ForegroundColor Gray
+Write-Host ""
 Write-Host "Failed transcription recovery:"
-Write-Host "  Open the Recovery Console:  localflow-recover" -ForegroundColor Cyan
-Write-Host "    (or Start Menu: LocalFlow > LocalFlow Recovery)" -ForegroundColor Gray
+Write-Host "  Open the Recovery Console:  Start Menu > LocalFlow > LocalFlow Recovery" -ForegroundColor Cyan
+Write-Host "    (or run: localflow-recover)" -ForegroundColor Gray
 Write-Host "  List saved recordings:      localflow-agent --list-failed-recordings" -ForegroundColor Gray
 Write-Host "  Retry the newest:           localflow-agent --retry-latest-failed" -ForegroundColor Gray
 Write-Host "  Saved recordings folder:    $env:USERPROFILE\.localflow\failed-recordings" -ForegroundColor Gray
@@ -184,13 +219,23 @@ if (Test-Path $ConfigPath) {
     } catch { }
 }
 if (-not $HasApiKey) {
-    Write-Step "First-run setup detected — launching the setup wizard..."
-    Write-Host "  (The wizard will save your Groq API key and validate the install.)"
-    Write-Host ""
+    $IsInteractive = $true
     try {
-        & localflow-agent --setup
+        if ([Console]::IsInputRedirected) { $IsInteractive = $false }
     } catch {
-        Write-Warn "Setup wizard failed. You can re-run it any time with: localflow-agent --setup"
+        $IsInteractive = $false
+    }
+    if ($IsInteractive) {
+        Write-Step "First-run setup detected — launching the setup wizard..."
+        Write-Host "  (The wizard will save your Groq API key and validate the install.)"
+        Write-Host ""
+        try {
+            & localflow-agent --setup
+        } catch {
+            Write-Warn "Setup wizard failed. You can re-run it any time with: localflow-agent --setup"
+        }
+    } else {
+        Write-Warn "No Groq API key found yet. Run 'localflow-agent --setup' (or launch LocalFlow from Start Menu) to enter your key."
     }
 }
 Write-Host ""

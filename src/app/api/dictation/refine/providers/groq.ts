@@ -1,46 +1,32 @@
 /**
- * @fileoverview Groq cloud refinement provider.
+ * @fileoverview Groq cloud refinement provider (BYOK: the caller's own key).
  */
 
-import {
-  ZAI_API_KEY,
-  GROQ_LLM_API_BASE_URL,
-  ZAI_LLM_MODEL,
-  SYSTEM_PROMPTS,
-  TRANSLATION_INSTRUCTION,
-  RefinementMode,
-} from "../prompts";
+import { GROQ_LLM_API_BASE_URL, ZAI_LLM_MODEL } from "../prompts";
 
-export async function refineCloud(
-  text: string,
-  mode: Exclude<RefinementMode, "raw" | "outline">,
-  translated: boolean = false
-): Promise<string> {
-  if (!ZAI_API_KEY) {
-    throw new Error("GROQ_API_KEY is required for cloud mode. Get your API key from: https://console.groq.com/keys");
+export async function refineGroq(systemPrompt: string, userMessage: string, apiKey: string): Promise<string> {
+  if (!apiKey) {
+    throw new Error(
+      "A Groq API key is required for Groq refinement. Get one free at https://console.groq.com/keys"
+    );
   }
-
-  const systemPrompt = SYSTEM_PROMPTS[mode].replace(
-    "{TRANSLATION_HINT}",
-    translated ? TRANSLATION_INSTRUCTION : ""
-  );
 
   try {
     const response = await fetch(GROQ_LLM_API_BASE_URL, {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${ZAI_API_KEY}`,
+        Authorization: `Bearer ${apiKey}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
         model: ZAI_LLM_MODEL,
         messages: [
           { role: "system", content: systemPrompt },
-          { role: "user", content: `Raw transcript:\n${text}\n\nCleaned text:` },
+          { role: "user", content: userMessage },
         ],
         temperature: 0.1,
         top_p: 0.9,
-        max_tokens: 2000,
+        max_tokens: 4000,
         stream: false,
       }),
       signal: AbortSignal.timeout(30000),
@@ -50,7 +36,7 @@ export async function refineCloud(
       const errorText = await response.text().catch(() => "Unknown error");
 
       if (response.status === 401) {
-        throw new Error("Invalid GROQ_API_KEY. Check your API key at https://console.groq.com/keys");
+        throw new Error("Invalid Groq API key. Check your key at https://console.groq.com/keys");
       }
       if (response.status === 429) {
         throw new Error("Groq rate limit exceeded. Please try again later.");
@@ -60,7 +46,6 @@ export async function refineCloud(
     }
 
     const result = await response.json();
-
     const refinedText = result.choices?.[0]?.message?.content;
 
     if (!refinedText) {
@@ -78,6 +63,6 @@ export async function refineCloud(
       }
       throw error;
     }
-    throw new Error("Unknown error during cloud refinement");
+    throw new Error("Unknown error during Groq refinement");
   }
 }

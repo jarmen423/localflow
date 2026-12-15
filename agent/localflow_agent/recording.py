@@ -28,15 +28,35 @@ import io
 import sys
 import time
 import threading
-from typing import Optional
-
-import numpy as np
-import sounddevice as sd
-from scipy.io import wavfile
-import pyperclip
-import pyautogui
+import wave
+from typing import Callable, Optional
 
 from .config import CONFIG, log_info, log_error, log_warning, log_debug
+
+_np = None
+_sd = None
+
+
+def _get_audio_libs():
+    """Lazy-import numpy and sounddevice so desktop startup isn't blocked by PortAudio init."""
+    global _np, _sd
+    if _np is None:
+        import numpy as np
+
+        _np = np
+    if _sd is None:
+        import sounddevice as sd
+
+        _sd = sd
+    return _np, _sd
+
+
+def prewarm_audio_stack() -> None:
+    """Import numpy + sounddevice in the background while the startup vortex spins."""
+    try:
+        _get_audio_libs()
+    except Exception as exc:
+        log_debug(f"Background audio prewarm skipped: {exc}")
 
 
 class AudioRecorder:
@@ -77,23 +97,13 @@ class AudioRecorder:
         True
     """
 
-    def __init__(self) -> None:
-        """Initialize the AudioRecorder with default state.
-
-        Sets up the initial state with empty audio buffers and no active
-        stream. The recorder starts in a non-recording state and requires
-        an explicit start() call to begin capture.
-
-        Key Technologies/APIs:
-            - threading.Lock initialization for thread-safe state management
-
-        Returns:
-            None
-        """
+    def __init__(self, on_level: Optional[Callable[[float], None]] = None) -> None:
+        """Initialize the AudioRecorder with default state."""
         self.recording = False
         self.audio_data: list = []
-        self.stream: Optional[sd.InputStream] = None
+        self.stream = None
         self.lock = threading.Lock()
+        self.on_level = on_level
 
     def _audio_callback(self, indata, frames, time_info, status) -> None:
         """SoundDevice callback function for incoming audio data.
@@ -130,8 +140,19 @@ class AudioRecorder:
             log_error(f"Audio status: {status}")
 
         if self.recording:
+            chunk = indata.copy()
             with self.lock:
-                self.audio_data.append(indata.copy())
+                self.audio_data.append(chunk)
+            if self.on_level is not None:
+                try:
+                    np, _ = _get_audio_libs()
+                    samples = chunk.astype(np.float32) / 32768.0
+                    rms = float(np.sqrt(np.mean(samples * samples)))
+                    # Perceptual curve with quiet room noise gate
+                    lvl = min(1.0, max(0.0, (rms - 0.004) * 5.2) ** 0.65)
+                    self.on_level(lvl)
+                except Exception:
+                    pass
 
     def start(self) -> bool:
         """Begin audio recording from the default input device.
@@ -165,6 +186,7 @@ class AudioRecorder:
             return False
 
         try:
+            _, sd = _get_audio_libs()
             self.audio_data = []
             self.stream = sd.InputStream(
                 samplerate=CONFIG.sample_rate,
@@ -230,10 +252,16 @@ class AudioRecorder:
                     log_error("No audio data recorded")
                     return None
 
+                np, _ = _get_audio_libs()
                 audio = np.concatenate(self.audio_data, axis=0)
+                pcm16 = np.ascontiguousarray(audio, dtype=np.int16)
 
                 buffer = io.BytesIO()
-                wavfile.write(buffer, CONFIG.sample_rate, audio)
+                with wave.open(buffer, "wb") as wf:
+                    wf.setnchannels(CONFIG.channels)
+                    wf.setsampwidth(2)
+                    wf.setframerate(CONFIG.sample_rate)
+                    wf.writeframes(pcm16.tobytes())
                 wav_bytes = buffer.getvalue()
 
                 duration = len(audio) / CONFIG.sample_rate
@@ -323,6 +351,9 @@ class PasteHandler:
 
     def copy_selection(self) -> str:
         """Copy the current selection and return the captured clipboard text."""
+        import pyperclip
+        import pyautogui
+
         try:
             if self.agent:
                 self.agent.pasting_in_progress = True
@@ -355,6 +386,8 @@ class PasteHandler:
     def restore_clipboard(self, text: str) -> None:
         """Restore clipboard contents after a temporary overwrite."""
         try:
+            import pyperclip
+
             pyperclip.copy(text)
         except Exception as e:
             log_warning(f"Failed to restore clipboard: {e}")
@@ -400,6 +433,9 @@ class PasteHandler:
         now = time.time()
         if now - self.last_paste_time < CONFIG.paste_cooldown:
             time.sleep(CONFIG.paste_cooldown)
+
+        import pyperclip
+        import pyautogui
 
         try:
             if self.agent:

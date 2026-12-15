@@ -295,8 +295,12 @@ export interface Settings {
   translate: boolean;
   /** Whether selected-text formatting is enabled in the desktop agent */
   selectionFormatterEnabled: boolean;
-  /** User's Groq API key for BYOK cloud transcription */
+  /** User's Groq API key for BYOK cloud transcription (and Groq refinement) */
   apiKey?: string;
+  /** LLM provider used for text refinement */
+  refineProvider?: "groq" | "cerebras" | "ollama";
+  /** User's Cerebras API key for BYOK Cerebras refinement */
+  cerebrasApiKey?: string;
 }
 
 /**
@@ -320,6 +324,8 @@ export const defaultSettings: Settings = {
   translate: false,
   selectionFormatterEnabled: true,
   apiKey: "",
+  refineProvider: "groq",
+  cerebrasApiKey: "",
 };
 
 /**

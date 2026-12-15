@@ -1,0 +1,37 @@
+[package]
+name = "localflow-pill"
+version = "0.1.0"
+edition = "2021"
+description = "Lightweight cross-platform GPU shader pill HUD for LocalFlow and Agent Voice"
+
+[[bin]]
+name = "localflow-pill"
+path = "src/main.rs"
+
+[dependencies]
+bytemuck = { version = "1.21", features = ["derive"] }
+pollster = "0.4"
+raw-window-handle = "0.6"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+wgpu = "24.0"
+winit = "0.30"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.dev]
+debug = false
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = true
+codegen-units = 1

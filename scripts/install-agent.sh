@@ -17,7 +17,7 @@
 
 set -e
 
-REPO_URL="https://github.com/jarmen423/whispr_flow_clone_opus.git"
+REPO_URL="https://github.com/jarmen423/localflow.git"
 INSTALL_DIR="$HOME/.localflow/localflow"
 
 # Colors
@@ -95,8 +95,8 @@ ok "Agent files ready at $INSTALL_DIR"
 step "Installing agent via uv (this may take a minute on first run)..."
 uv tool install --editable --force .
 ok "Agent installed"
-ok "Console command: localflow-agent"
-ok "Console command: localflow-recover"
+ok "Desktop app command: localflow"
+ok "Console commands:    localflow-agent, localflow-recover"
 
 # Persist ~/.local/bin on PATH for future shells if missing.
 if [[ ":$PATH:" != *":$HOME/.local/bin:"* ]]; then
@@ -111,32 +111,58 @@ if [[ ":$PATH:" != *":$HOME/.local/bin:"* ]]; then
     warn "Added $HOME/.local/bin to your PATH. Run 'source ~/.bashrc' or 'source ~/.zshrc'."
 fi
 
-# --- Create .desktop entry (Linux only) ---
-if [ "$OS" = "linux" ]; then
-    step "Creating desktop entries..."
-    DESKTOP_DIR="$HOME/.local/share/applications"
-    mkdir -p "$DESKTOP_DIR"
-    AGENT_BIN="$HOME/.local/bin/localflow-agent"
-    RECOVER_BIN="$HOME/.local/bin/localflow-recover"
-    cat > "$DESKTOP_DIR/localflow-agent.desktop" << EOF
-[Desktop Entry]
-Name=LocalFlow Agent
-Comment=LocalFlow Desktop Dictation Agent
-Exec=$AGENT_BIN
-Type=Application
-Terminal=true
-Categories=Audio;Utility;
-EOF
-    cat > "$DESKTOP_DIR/localflow-recover.desktop" << EOF
-[Desktop Entry]
-Name=LocalFlow Recovery
-Comment=LocalFlow Failed Recording Recovery Console
-Exec=$RECOVER_BIN
-Type=Application
-Terminal=true
-Categories=Audio;Utility;
-EOF
-    ok "Desktop entries created"
+# --- Install native GPU shader pill binary (localflow-pill) ---
+step "Installing native GPU shader pill (localflow-pill)..."
+mkdir -p "$HOME/.local/bin"
+PILL_DEST="$HOME/.local/bin/localflow-pill"
+ARCH="$(uname -m)"
+PILL_ASSET=""
+if [ "$OS" = "linux" ] && [ "$ARCH" = "x86_64" ]; then
+    PILL_ASSET="localflow-pill-linux-x86_64"
+elif [ "$OS" = "macos" ] && [ "$ARCH" = "arm64" ]; then
+    PILL_ASSET="localflow-pill-macos-arm64"
+elif [ "$OS" = "macos" ] && [ "$ARCH" = "x86_64" ]; then
+    PILL_ASSET="localflow-pill-macos-x86_64"
+fi
+
+PILL_READY=false
+if [ -n "$PILL_ASSET" ]; then
+    PILL_URL="https://github.com/jarmen423/localflow/releases/latest/download/${PILL_ASSET}"
+    if curl -fsSL --connect-timeout 15 --max-time 60 "$PILL_URL" -o "${PILL_DEST}.tmp" 2>/dev/null; then
+        if [ -s "${PILL_DEST}.tmp" ]; then
+            mv "${PILL_DEST}.tmp" "$PILL_DEST"
+            chmod +x "$PILL_DEST"
+            PILL_READY=true
+            ok "Installed prebuilt GPU shader pill: $PILL_DEST"
+        else
+            rm -f "${PILL_DEST}.tmp"
+        fi
+    else
+        rm -f "${PILL_DEST}.tmp"
+    fi
+fi
+
+if [ "$PILL_READY" = false ] && command -v cargo &>/dev/null && [ -f "$INSTALL_DIR/pill/Cargo.toml" ]; then
+    warn "Prebuilt pill download unavailable; building locally with Cargo..."
+    if (cd "$INSTALL_DIR/pill" && cargo build --release) && [ -f "$INSTALL_DIR/pill/target/release/localflow-pill" ]; then
+        cp "$INSTALL_DIR/pill/target/release/localflow-pill" "$PILL_DEST"
+        chmod +x "$PILL_DEST"
+        PILL_READY=true
+        ok "Built GPU shader pill locally: $PILL_DEST"
+    else
+        warn "Local pill build failed; falling back to basic Tkinter overlay."
+    fi
+fi
+if [ "$PILL_READY" = false ]; then
+    warn "GPU shader pill binary not installed (will fall back to basic Tkinter overlay)."
+fi
+
+# --- Register desktop app entries & app icon ---
+step "Registering LocalFlow desktop application..."
+if "$HOME/.local/bin/localflow-agent" --install-app 2>/dev/null || localflow-agent --install-app; then
+    ok "Desktop app integration registered"
+else
+    warn "Could not register desktop entries automatically. Run: localflow-agent --install-app"
 fi
 
 # --- Anonymous install ping (no PII, fails silently) ---
@@ -148,10 +174,11 @@ echo "============================================"
 echo -e "${GREEN}  Installation Complete!${NC}"
 echo "============================================"
 echo ""
-echo "Start the agent:"
-echo -e "  ${CYAN}localflow-agent${NC}       (after updating PATH)"
+echo "Start LocalFlow:"
+echo -e "  ${CYAN}localflow${NC}             (or launch 'LocalFlow' from your app menu)"
+echo "  Enable start at login: localflow-agent --autostart on"
 echo ""
-echo "Hotkeys (hold to record, release to paste):"
+echo "Dictation hotkeys (hold to record, release to paste):"
 echo "  Alt+L  - Raw dictation"
 echo "  Alt+M  - AI formatting (outlines, lists)"
 echo "  Alt+T  - Translate mode (speak any language -> English)"
@@ -159,6 +186,13 @@ echo "  Alt+A  - Voice agent (ask a question, web-search grounded answer)"
 echo "  Alt+.  - Toggle dictation (press once to start, again to stop)"
 echo "  Alt+J  - Format selected text"
 echo "  Alt+N  - Cleanup selected text"
+echo ""
+echo "Highlight-to-Speech (TTS) & Pill:"
+echo "  Alt+R       - Read highlighted text aloud"
+echo "  Alt+P       - Pause / resume speech"
+echo "  Alt+[ / ]   - Seek back / forward 1 second"
+echo "  Alt+X       - Stop / skip speech"
+echo -e "  ${CYAN}Customize pill colors: localflow-agent --color-picker${NC}"
 echo ""
 echo "Failed transcription recovery:"
 echo -e "  ${CYAN}Open the Recovery Console:  localflow-recover${NC}"
@@ -184,13 +218,18 @@ if [ -f "$ConfigPath" ]; then
     fi
 fi
 if [ "$HasApiKey" = false ]; then
-    step "First-run setup detected — launching the setup wizard..."
-    echo "  (The wizard will save your Groq API key and validate the install.)"
-    echo ""
-    if localflow-agent --setup; then
-        :
+    if [ -t 0 ]; then
+        step "First-run setup detected — launching the setup wizard..."
+        echo "  (The wizard will save your Groq API key and validate the install.)"
+        echo ""
+        localflow-agent --setup || warn "Setup wizard failed. You can re-run it any time with: localflow-agent --setup"
+    elif [ -c /dev/tty ] && (true </dev/tty) 2>/dev/null; then
+        step "First-run setup detected — launching the setup wizard..."
+        echo "  (The wizard will save your Groq API key and validate the install.)"
+        echo ""
+        localflow-agent --setup </dev/tty || warn "Setup wizard failed. You can re-run it any time with: localflow-agent --setup"
     else
-        warn "Setup wizard failed. You can re-run it any time with: localflow-agent --setup"
+        warn "No Groq API key found yet. Run 'localflow-agent --setup' in an interactive terminal to configure it."
     fi
 fi
 echo ""

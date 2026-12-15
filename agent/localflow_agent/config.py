@@ -31,7 +31,28 @@ from pathlib import Path
 from typing import Optional
 from dataclasses import dataclass
 
-from dotenv import load_dotenv
+
+def _load_env_file_fast(path: Path) -> None:
+    """Parse a standard .env file with stdlib only (~0.3 ms vs ~200 ms importing python-dotenv)."""
+    try:
+        for raw_line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            if "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip()
+            if not key:
+                continue
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                val = val[1:-1]
+            os.environ.setdefault(key, val)
+    except OSError:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -61,7 +82,7 @@ def _resolve_env_path() -> Optional[Path]:
 
 env_path = _resolve_env_path()
 if env_path:
-    load_dotenv(env_path)
+    _load_env_file_fast(env_path)
     print(f"[Config] Loaded environment from {env_path}")
 
 
@@ -143,6 +164,10 @@ class Config:
 
     api_url: str = os.getenv("LOCALFLOW_API_URL", "https://dictate.agentmemorylabs.com")
     api_key: str = os.getenv("GROQ_API_KEY") or os.getenv("LOCALFLOW_API_KEY") or ""
+    # LLM used to refine dictation: groq (default, uses api_key), cerebras
+    # (uses cerebras_api_key), or ollama (server-side local model).
+    refine_provider: str = os.getenv("LOCALFLOW_REFINE_PROVIDER", "groq")
+    cerebras_api_key: str = os.getenv("LOCALFLOW_CEREBRAS_API_KEY") or os.getenv("CEREBRAS_API_KEY") or ""
     sample_rate: int = 16000
     channels: int = 1
     dtype: str = "int16"
@@ -157,6 +182,16 @@ class Config:
     # same toggle behavior so a fallback exists if an app hijacks one combo.
     toggle_hotkey: str = os.getenv("LOCALFLOW_TOGGLE_HOTKEY", "alt+.")
     toggle_hotkey_secondary: str = os.getenv("LOCALFLOW_TOGGLE_HOTKEY_2", "ctrl+.")
+    # Highlight-to-TTS & precision playback controls (1-second seeking + hover pill timeline).
+    tts_hotkey: str = os.getenv("LOCALFLOW_TTS_HOTKEY", "alt+r")
+    tts_pause_hotkey: str = os.getenv("LOCALFLOW_TTS_PAUSE_HOTKEY", "alt+p")
+    tts_back_hotkey: str = os.getenv("LOCALFLOW_TTS_BACK_HOTKEY", "alt+[")
+    tts_forward_hotkey: str = os.getenv("LOCALFLOW_TTS_FORWARD_HOTKEY", "alt+]")
+    tts_skip_hotkey: str = os.getenv("LOCALFLOW_TTS_SKIP_HOTKEY", "alt+x")
+    tts_seek_step_seconds: float = _env_float("LOCALFLOW_TTS_SEEK_STEP", 1.0)
+    # Startup ready signal (compact vortex -> pill green phosphor + pleasant chime)
+    ready_sound_enabled: bool = _env_bool("LOCALFLOW_READY_SOUND", True)
+    ready_sound_volume: float = _env_float("LOCALFLOW_READY_SOUND_VOLUME", 0.20)
     mode: str = os.getenv(
         "LOCALFLOW_MODE", "developer"
     )
@@ -186,6 +221,19 @@ class Config:
     # transcript history (viewable via `localflow-agent --recover`),
     # but no audio is played.
     ghost_mode: bool = _env_bool("LOCALFLOW_GHOST_MODE", False)
+    # Wake-word activation (openWakeWord-based phrase detection) and double-clap
+    # detection. Opt-in only — defaults preserve the "mic-off until you hold a
+    # key" privacy model. See docs/plans/2026-06-29-wake-word-and-clap-detection.md.
+    wake_word_enabled: bool = _env_bool("LOCALFLOW_WAKE_WORD_ENABLED", False)
+    wake_word_start_mode: str = os.getenv("LOCALFLOW_WAKE_WORD_START_MODE", "wake")
+    wake_word_stop_mode: str = os.getenv("LOCALFLOW_WAKE_WORD_STOP_MODE", "any")
+    wake_word_dictation_phrase: str = os.getenv("LOCALFLOW_WAKE_WORD_DICTATION_PHRASE", "hey computer")
+    wake_word_agent_phrase: str = os.getenv("LOCALFLOW_WAKE_WORD_AGENT_PHRASE", "okay agent")
+    wake_word_stop_phrase: str = os.getenv("LOCALFLOW_WAKE_WORD_STOP_PHRASE", "end dictation")
+    wake_word_timeout_seconds: int = int(os.getenv("LOCALFLOW_WAKE_WORD_TIMEOUT_SECONDS", "60") or "60")
+    clap_enabled: bool = _env_bool("LOCALFLOW_CLAP_ENABLED", False)
+    clap_threshold_db: float = _env_float("LOCALFLOW_CLAP_THRESHOLD_DB", -25.0)
+    clap_window_ms: int = int(os.getenv("LOCALFLOW_CLAP_WINDOW_MS", "500") or "500")
 
 
 CONFIG = Config()
@@ -275,13 +323,42 @@ def _ensure_api_key() -> str:
     if key:
         return key
 
+    # When launched windowlessly (e.g., from Start Menu via localflow.exe),
+    # sys.stdin is None / not a TTY. Prompt with a minimal native dialog instead
+    # of crashing inside input().
+    if sys.stdin is None or not getattr(sys.stdin, "isatty", lambda: False)():
+        try:
+            import tkinter as tk
+            from tkinter import simpledialog
+
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            entered = simpledialog.askstring(
+                "LocalFlow Setup",
+                "Enter your Groq API key (free at console.groq.com/keys):",
+                show="*",
+                parent=root,
+            )
+            root.destroy()
+            key = (entered or "").strip()
+            if not key:
+                sys.exit(1)
+            cfg["api_key"] = key
+            _save_config_file(cfg)
+            log_info(f"API key saved to {CONFIG_FILE}")
+            return key
+        except Exception:
+            log_warning("No Groq API key configured. Run `localflow-agent --setup` in a terminal.")
+            sys.exit(1)
+
     print("\n" + "=" * 60)
     print("LocalFlow requires a Groq API key for cloud transcription.")
     print("Get your free API key at: https://console.groq.com/keys")
     print("=" * 60 + "\n")
     try:
         key = input("Enter your Groq API key: ").strip()
-    except (EOFError, KeyboardInterrupt):
+    except (EOFError, KeyboardInterrupt, RuntimeError):
         print("\n")
         sys.exit(1)
 
