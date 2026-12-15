@@ -62,6 +62,29 @@ def notify_running_pill(payload: dict, port: int = DEFAULT_PILL_TCP_PORT, timeou
         return False
 
 
+def prelaunch_booting_pill(tcp_port: int = DEFAULT_PILL_TCP_PORT) -> Optional[subprocess.Popen]:
+    """Spawn `localflow-pill --booting` immediately at app launch for instant vortex feedback."""
+    binary = find_pill_binary()
+    if not binary:
+        return None
+    cmd = [str(binary), "--port", str(tcp_port), "--booting"]
+    kwargs: dict = {
+        "stdin": subprocess.PIPE,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.DEVNULL,
+        "text": True,
+        "encoding": "utf-8",
+        "bufsize": 1,
+    }
+    if sys.platform == "win32":
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    try:
+        return subprocess.Popen(cmd, **kwargs)
+    except Exception as exc:
+        log_debug(f"Prelaunch booting pill failed: {exc}")
+        return None
+
+
 class PillOverlay:
     """Manages the `localflow-pill` subprocess and maps overlay calls to shader states."""
 
@@ -88,6 +111,21 @@ class PillOverlay:
 
     def set_action_handler(self, handler: Callable[[dict], None]) -> None:
         self._on_action = handler
+
+    def adopt_process(self, proc: Optional[subprocess.Popen]) -> bool:
+        """Attach a pre-launched `localflow-pill --booting` process cleanly."""
+        if proc is None or proc.poll() is not None:
+            return False
+        with self._lock:
+            self._proc = proc
+            self._last_state = "booting"
+        threading.Thread(
+            target=self._read_actions_loop,
+            args=(proc,),
+            name="localflow-pill-actions",
+            daemon=True,
+        ).start()
+        return True
 
     def _ensure_started(self) -> bool:
         with self._lock:

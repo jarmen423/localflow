@@ -61,6 +61,7 @@ Example:
 import os
 import sys
 import argparse
+import importlib.util
 import json
 import subprocess
 import webbrowser
@@ -69,9 +70,8 @@ import threading
 from pathlib import Path
 from typing import Optional
 
-import pyperclip
-
-# Internal submodule imports
+# Lightweight internal imports (pure stdlib / zero heavy third-party imports at
+# module load time so `localflow.exe` launches the boot vortex in <50 ms).
 from .config import (
     CONFIG,
     CONFIG_DIR,
@@ -87,11 +87,14 @@ from .config import (
     log_debug,
     log_warning,
 )
-from .recording import AudioRecorder, PasteHandler
-from .recording_overlay import RecordingOverlay
-from .pill_client import PillOverlay, find_pill_binary, notify_running_pill
+from .recording import AudioRecorder, PasteHandler, prewarm_audio_stack
+from .pill_client import (
+    PillOverlay,
+    find_pill_binary,
+    notify_running_pill,
+    prelaunch_booting_pill,
+)
 from .tts_player import TtsPlayer
-from .pill_customizer import run_color_picker
 from .ready_chime import play_ready_chime_async
 from .desktop_app import (
     ensure_desktop_app_installed,
@@ -108,29 +111,7 @@ from .tray_icon import (
     request_graceful_tray_shutdown,
     set_windows_app_user_model_id,
 )
-from .api import process_audio_bytes, _format_text
-from .hotkeys import setup_hotkey_listener
-from .recovery import (
-    _save_failed_recording_candidate,
-    _retain_failed_recording,
-    _discard_failed_recording_candidate,
-    _retry_failed_recording,
-    _retry_latest_failed,
-    _enumerate_failed_recordings,
-    _cleanup_failed_recordings,
-)
 from .audio_control import SystemAudioController
-from .setup_wizard import _run_setup_wizard
-from .wake_listener import WakeListener
-# Presentation of the Recovery Console and the age-formatting helpers moved to
-# recovery_console.py; successful-transcript history lives in history.py.
-from .recovery_console import generate_recovery_console, _format_age_short
-from .history import (
-    _save_successful_history,
-    _enumerate_history,
-    _cleanup_history,
-    _replay_history,
-)
 
 
 # ============================================
@@ -185,7 +166,12 @@ class LocalFlowAgent:
         Returns:
             None
         """
-        self.overlay = PillOverlay(fallback_overlay=RecordingOverlay())
+        fallback_overlay = None
+        if find_pill_binary() is None:
+            from .recording_overlay import RecordingOverlay
+
+            fallback_overlay = RecordingOverlay()
+        self.overlay = PillOverlay(fallback_overlay=fallback_overlay)
         self.tts_player = TtsPlayer(self.overlay)
         self.overlay.set_action_handler(self.tts_player.handle_pill_action)
         self.recorder = AudioRecorder(on_level=self.overlay.send_level)
@@ -328,10 +314,10 @@ class LocalFlowAgent:
                 ),
             ),
         )
-        self.audio_controller = SystemAudioController()
+        self.audio_controller = SystemAudioController(lazy=True)
 
-    def play_ready_signal(self, duration_ms: int = 1550) -> None:
-        """Show the startup vortex -> pill emerald phosphor pulse and play the ready chime."""
+    def play_ready_signal(self, duration_ms: int = 1150, from_booting: bool = False) -> None:
+        """Morph vortex into the pill with emerald green phosphor and play the ready chime."""
         try:
             if hasattr(self.overlay, "set_state"):
                 self.overlay.set_state("ready", duration_ms=duration_ms)
@@ -339,10 +325,11 @@ class LocalFlowAgent:
             log_debug(f"Ready pill animation skipped: {exc}")
 
         if self.ready_sound_enabled and self.ready_sound_volume > 0.0:
-            # Delay chime ~0.58s so it rings right as the vortex snaps into the pill
-            # and the emerald green phosphor blooms across the capsule.
+            # When morphing out of the live booting vortex, emerald bloom hits ~0.28s later;
+            # when starting fresh from hidden, it hits ~0.52s later.
+            chime_delay = 0.28 if from_booting else 0.52
             play_ready_chime_async(
-                delay_s=0.58,
+                delay_s=chime_delay,
                 volume=self.ready_sound_volume,
                 should_cancel=lambda: (not self.running) or self.recorder.is_recording(),
             )
@@ -434,6 +421,14 @@ class LocalFlowAgent:
             self.overlay.set_state("transcribing")
         else:
             self.overlay.hide()
+
+        from .api import process_audio_bytes
+        from .history import _save_successful_history
+        from .recovery import (
+            _discard_failed_recording_candidate,
+            _retain_failed_recording,
+            _save_failed_recording_candidate,
+        )
 
         failed_recording_path = _save_failed_recording_candidate(
             audio_bytes,
@@ -582,6 +577,8 @@ class LocalFlowAgent:
                 self.overlay.show_status("No selection", bg_color="#7a5a20")
                 return False
 
+            from .api import _format_text
+
             self.overlay.show_status(action_label, bg_color="#24486b", duration=0)
             formatted_text = _format_text(selected_text, target, self.processing_mode)
             self.overlay.hide()
@@ -637,82 +634,46 @@ class LocalFlowAgent:
         passing this agent instance so callbacks can access its state
         and methods without circular imports.
         """
+        from .hotkeys import setup_hotkey_listener
+
         return setup_hotkey_listener(self)
 
     # ------------------------------------------------------------------
     # Main event loop
     # ------------------------------------------------------------------
 
-    def run(self) -> None:
+    def run(
+        self,
+        *,
+        boot_pill_proc: Optional[subprocess.Popen] = None,
+        boot_started_at: Optional[float] = None,
+        instance_guard: Optional[SingleInstanceGuard] = None,
+    ) -> None:
         """Execute the main agent event loop.
 
-        The primary entry point for agent operation. Displays startup
-        information, ensures API key is configured, and sets up global
-        hotkey listeners. Then enters the main loop waiting for keyboard
-        interrupts or shutdown signals.
-
-        This method blocks until the agent is stopped via Ctrl+C or
-        other interruption mechanism.
-
-        Returns:
-            None: This method blocks indefinitely during operation.
-
-        Raises:
-            No exceptions are raised; KeyboardInterrupt is caught
-            for graceful shutdown.
+        Starts the native tray icon, global hotkeys, and background audio
+        warmers immediately in parallel with the pre-launched boot vortex,
+        then transitions the vortex smoothly into the ready green phosphor
+        pill + crystalline ready chime once armed.
         """
+        set_windows_app_user_model_id()
+
+        if instance_guard is None:
+            instance_guard = SingleInstanceGuard()
+            if not instance_guard.acquire():
+                log_info("LocalFlow is already running (check your system tray).")
+                notify_running_pill({"cmd": "state", "state": "ready", "duration_ms": 1350})
+                if self.ready_sound_enabled and self.ready_sound_volume > 0.0:
+                    t = play_ready_chime_async(delay_s=0.42, volume=self.ready_sound_volume)
+                    t.join(timeout=1.6)
+                return
+
         if not self.api_key:
             self.api_key = _ensure_api_key()
 
-        _cleanup_failed_recordings(self.failed_recordings_dir, self.failed_recordings_retention_hours)
-        _cleanup_history(self.history_dir, self.history_retention_hours)
-
-        log_info("=" * 60)
-        log_info("LocalFlow Desktop Agent")
-        log_info("=" * 60)
-        log_info(f"API: {CONFIG.api_url}")
-        log_info(f"Hotkey (raw): {self.hotkey}")
-        log_info(f"Hotkey (format): {self.format_hotkey}")
-        log_info(f"Hotkey (translate): {self.translate_hotkey}")
-        log_info(f"Hotkey (cleanup): {self.cleanup_hotkey}")
-        log_info(f"Hotkey (selection format): {self.selection_format_hotkey}")
-        log_info(f"Hotkey (toggle primary): {self.toggle_hotkey}")
-        log_info(f"Hotkey (toggle secondary): {self.toggle_hotkey_secondary}")
-        log_info(
-            f"Hotkeys (TTS): read={self.tts_hotkey}  pause={self.tts_pause_hotkey}  "
-            f"seek={self.tts_back_hotkey}/{self.tts_forward_hotkey} (±{self.tts_seek_step_seconds:g}s)  "
-            f"skip={self.tts_skip_hotkey}"
-        )
-        log_info(f"Mode: {self.mode}")
-        log_info(f"Processing: {self.processing_mode}")
-        if self.save_failed_recordings:
-            log_info(
-                "Failed recording recovery: "
-                f"{self.failed_recordings_dir} "
-                f"(retention: {self.failed_recordings_retention_hours:g}h)"
-            )
-        else:
-            log_info("Failed recording recovery: disabled")
-        if self.save_history:
-            log_info(
-                "Transcript history: "
-                f"{self.history_dir} "
-                f"(retention: {self.history_retention_hours:g}h)"
-            )
-        else:
-            log_info("Transcript history: disabled")
-        log_info("=" * 60)
-
-        set_windows_app_user_model_id()
-
-        instance_guard = SingleInstanceGuard()
-        if not instance_guard.acquire():
-            log_info("LocalFlow is already running (check your system tray).")
-            notify_running_pill({"cmd": "state", "state": "ready", "duration_ms": 1350})
-            if self.ready_sound_enabled and self.ready_sound_volume > 0.0:
-                t = play_ready_chime_async(delay_s=0.52, volume=self.ready_sound_volume)
-                t.join(timeout=1.6)
-            return
+        adopted_boot_pill = False
+        if boot_pill_proc is not None and hasattr(self.overlay, "adopt_process"):
+            adopted_boot_pill = self.overlay.adopt_process(boot_pill_proc)
 
         pid_file = CONFIG_DIR / "agent.pid"
         try:
@@ -739,13 +700,66 @@ class LocalFlowAgent:
                 log_info("System tray icon active (click tray icon for color picker, autostart & quit)")
 
         listener = self._setup_hotkey_listener()
+
+        # Warm up Core Audio (pycaw) on the exact serialized hotkey worker thread
+        # (COM thread safety) and prewarm numpy/sounddevice + disk cleanup in parallel.
+        from .hotkeys import _ensure_action_queue
+
+        _ensure_action_queue(self).put(self.audio_controller.ensure_initialized)
+
+        def _bg_housekeeping() -> None:
+            prewarm_audio_stack()
+            try:
+                from .recovery import _cleanup_failed_recordings
+                from .history import _cleanup_history
+
+                _cleanup_failed_recordings(self.failed_recordings_dir, self.failed_recordings_retention_hours)
+                _cleanup_history(self.history_dir, self.history_retention_hours)
+            except Exception as exc:
+                log_debug(f"Background cleanup skipped: {exc}")
+
+        threading.Thread(target=_bg_housekeeping, name="localflow-prewarm", daemon=True).start()
+
+        log_info("=" * 60)
+        log_info("LocalFlow Desktop Agent")
+        log_info("=" * 60)
+        log_info(f"API: {CONFIG.api_url}")
+        log_info(f"Hotkey (raw): {self.hotkey}")
+        log_info(f"Hotkey (format): {self.format_hotkey}")
+        log_info(f"Hotkey (translate): {self.translate_hotkey}")
+        log_info(f"Hotkey (cleanup): {self.cleanup_hotkey}")
+        log_info(f"Hotkey (selection format): {self.selection_format_hotkey}")
+        log_info(f"Hotkey (toggle primary): {self.toggle_hotkey}")
+        log_info(f"Hotkey (toggle secondary): {self.toggle_hotkey_secondary}")
+        log_info(
+            f"Hotkeys (TTS): read={self.tts_hotkey}  pause={self.tts_pause_hotkey}  "
+            f"seek={self.tts_back_hotkey}/{self.tts_forward_hotkey} (±{self.tts_seek_step_seconds:g}s)  "
+            f"skip={self.tts_skip_hotkey}"
+        )
+        log_info(f"Mode: {self.mode}")
+        log_info(f"Processing: {self.processing_mode}")
+        log_info("=" * 60)
         log_info(f"Listening for hotkey: {self.hotkey}")
         log_info(f"Translation toggle: {self.translate_hotkey} (currently {'ON' if self.translate_mode_active else 'OFF'})")
         log_info("Press the hotkey to start recording, release to stop and transcribe.")
         log_info("Press Ctrl+C to exit.")
 
-        # Everything (tray + global hotkeys) is armed — show the ready vortex + chime.
-        self.play_ready_signal()
+        # Everything (tray + global hotkeys) is live! Let the compact booting
+        # vortex spin briefly so DX12 init + spin reads smoothly, then seamlessly
+        # morph into the emerald phosphor pill + crystalline ready ding.
+        def _finish_ready_transition() -> None:
+            if adopted_boot_pill and boot_started_at is not None:
+                min_spin = 0.90
+                remaining = min_spin - (time.monotonic() - boot_started_at)
+                if remaining > 0.0:
+                    time.sleep(remaining)
+            if self.running and not self.recorder.is_recording():
+                self.play_ready_signal(
+                    duration_ms=1150 if adopted_boot_pill else 1450,
+                    from_booting=adopted_boot_pill,
+                )
+
+        threading.Thread(target=_finish_ready_transition, name="localflow-ready-signal", daemon=True).start()
 
         try:
             while self.running:
@@ -775,63 +789,14 @@ class LocalFlowAgent:
 
 
 def check_dependencies() -> None:
-    """Verify all required Python packages are installed.
+    """Verify required Python packages are installed using fast `find_spec` (<2 ms).
 
-    Performs import checks for all runtime dependencies and reports
-    any missing packages with installation instructions. Exits the
-    program with status 1 if dependencies are missing.
-
-    Key Technologies/APIs:
-        - importlib-style dynamic imports via try/except
-        - sys.exit: Program termination with error code
-
-    Returns:
-        None: Exits with code 1 if dependencies are missing.
-
-    Raises:
-        SystemExit: If any required dependency is not installed.
-
-    Example:
-        >>> check_dependencies()
-        # Exits silently if all dependencies present
-        # Or prints missing packages and exits with code 1
+    Avoids eagerly importing heavy packages (`numpy`, `sounddevice`, `pyautogui`,
+    `requests`) on desktop startup while still giving a clean error if anything
+    is missing from the environment.
     """
-    missing = []
-
-    try:
-        import numpy
-    except ImportError:
-        missing.append("numpy")
-
-    try:
-        import sounddevice
-    except ImportError:
-        missing.append("sounddevice")
-
-    try:
-        import scipy
-    except ImportError:
-        missing.append("scipy")
-
-    try:
-        import pyperclip
-    except ImportError:
-        missing.append("pyperclip")
-
-    try:
-        import pyautogui
-    except ImportError:
-        missing.append("pyautogui")
-
-    try:
-        import pynput
-    except ImportError:
-        missing.append("pynput")
-
-    try:
-        import requests
-    except ImportError:
-        missing.append("requests")
+    required = ("numpy", "sounddevice", "pyperclip", "pyautogui", "pynput", "requests")
+    missing = [mod for mod in required if importlib.util.find_spec(mod) is None]
 
     if missing:
         print("Missing dependencies:")
@@ -864,6 +829,9 @@ def _open_in_browser(html_path: Path) -> None:
 
 def _run_list_failed_recordings(agent: LocalFlowAgent) -> None:
     """Print retained failed recordings newest-first to stdout."""
+    from .recovery import _enumerate_failed_recordings
+    from .recovery_console import _format_age_short
+
     entries = _enumerate_failed_recordings(agent.failed_recordings_dir)
     if not entries:
         print("No retained failed recordings.")
@@ -915,6 +883,9 @@ def _run_list_history(agent: LocalFlowAgent) -> None:
     exists on disk. This listing mirrors ``--list-failed-recordings`` so the
     user can find the right ``--replay-history`` target.
     """
+    from .history import _enumerate_history
+    from .recovery_console import _format_age_short
+
     entries = _enumerate_history(agent.history_dir)
     if not entries:
         print("No saved successful transcripts.")
@@ -963,6 +934,10 @@ def _print_replay_result(result: dict) -> None:
 
 def _open_recovery_console(agent: LocalFlowAgent, open_browser: bool = True) -> Path:
     """Generate the local Recovery & History Console HTML and optionally open it."""
+    from .history import _enumerate_history
+    from .recovery import _enumerate_failed_recordings
+    from .recovery_console import generate_recovery_console
+
     failed_entries = _enumerate_failed_recordings(agent.failed_recordings_dir)
     history_entries = _enumerate_history(agent.history_dir)
     html_path = generate_recovery_console(
@@ -1374,7 +1349,7 @@ def _run_wake_word_listener() -> None:
     which --wake-word is not — so use Ctrl+C).
     """
     from .config import log_error, log_info
-    from .recording_overlay import RecordingOverlay
+    from .wake_listener import WakeListener
 
     agent = LocalFlowAgent()
 
@@ -1609,6 +1584,8 @@ def main() -> None:
         sys.exit(0)
 
     if args.color_picker:
+        from .pill_customizer import run_color_picker
+
         run_color_picker(
             open_browser=not args.no_open,
             auto_close_on_tab_exit=bool(args.desktop or sys.stdin is None),
@@ -1637,6 +1614,8 @@ def main() -> None:
     check_dependencies()
 
     if args.setup:
+        from .setup_wizard import _run_setup_wizard
+
         if not args.no_install_app:
             ensure_desktop_app_installed()
         _run_setup_wizard()
@@ -1661,12 +1640,16 @@ def main() -> None:
         sys.exit(0)
 
     if args.replay_history:
+        from .history import _replay_history
+
         # No API key required: the text is already on disk.
         result = _replay_history(Path(args.replay_history), paste=args.paste, paste_handler=agent.paste_handler)
         _print_replay_result(result)
         sys.exit(0 if result.get("success") else 1)
 
     if args.retry_latest_failed or args.retry_failed_recording:
+        from .recovery import _retry_failed_recording, _retry_latest_failed
+
         if not agent.api_key:
             agent.api_key = _ensure_api_key()
         if args.retry_failed_recording:
@@ -1715,7 +1698,13 @@ def main() -> None:
         ensure_desktop_app_installed()
 
     if args.desktop or args.foreground:
-        agent.run()
+        boot_proc = getattr(main, "_boot_pill_proc", None)
+        boot_t0 = getattr(main, "_boot_started_at", None)
+        guard = getattr(main, "_boot_instance_guard", None)
+        main._boot_pill_proc = None  # type: ignore[attr-defined]
+        main._boot_started_at = None  # type: ignore[attr-defined]
+        main._boot_instance_guard = None  # type: ignore[attr-defined]
+        agent.run(boot_pill_proc=boot_proc, boot_started_at=boot_t0, instance_guard=guard)
         return
 
     # Check if another instance is already active before spawning a detached child.
@@ -1731,6 +1720,30 @@ def main() -> None:
     sys.exit(0)
 
 
+_NON_AGENT_FLAGS = {
+    "--stop",
+    "--color-picker",
+    "--pill-colors",
+    "--recover",
+    "--pill-demo",
+    "--install-app",
+    "--uninstall-app",
+    "--autostart",
+    "--diag",
+    "--setup",
+    "--wake-word",
+    "--read-selection",
+    "--format-selection",
+    "--list-failed-recordings",
+    "--list-history",
+    "--replay-history",
+    "--retry-latest-failed",
+    "--retry-failed-recording",
+    "-h",
+    "--help",
+}
+
+
 def desktop_main() -> None:
     """GUI-script entry point for the windowless ``localflow`` desktop app.
 
@@ -1741,6 +1754,24 @@ def desktop_main() -> None:
     _redirect_gui_streams()
     set_windows_app_user_model_id()
     argv = list(sys.argv[1:])
+
+    # If launching the main desktop agent, immediately acquire the single-instance
+    # guard and spawn `localflow-pill --booting` in parallel BEFORE initializing
+    # Python subsystems, so the compact optical vortex appears right away!
+    is_agent_launch = not any(a in _NON_AGENT_FLAGS for a in argv)
+    if is_agent_launch:
+        guard = SingleInstanceGuard()
+        if not guard.acquire():
+            log_info("LocalFlow is already running (check your system tray).")
+            notify_running_pill({"cmd": "state", "state": "ready", "duration_ms": 1350})
+            if CONFIG.ready_sound_enabled and CONFIG.ready_sound_volume > 0.0:
+                t = play_ready_chime_async(delay_s=0.38, volume=CONFIG.ready_sound_volume)
+                t.join(timeout=1.4)
+            return
+        main._boot_instance_guard = guard  # type: ignore[attr-defined]
+        main._boot_started_at = time.monotonic()  # type: ignore[attr-defined]
+        main._boot_pill_proc = prelaunch_booting_pill()  # type: ignore[attr-defined]
+
     if "--desktop" not in argv:
         argv.insert(0, "--desktop")
     sys.argv = [sys.argv[0] if sys.argv else "localflow"] + argv

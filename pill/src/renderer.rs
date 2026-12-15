@@ -22,13 +22,20 @@ impl PillRenderer {
         let width = size.width.max(1);
         let height = size.height.max(1);
 
+        let prof = std::env::var_os("LOCALFLOW_PILL_PROFILE").is_some();
+        let t0 = std::time::Instant::now();
+
+        let backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::PRIMARY,
+            backends,
             ..Default::default()
         });
         let surface = instance
             .create_surface(window)
             .map_err(|e| format!("create_surface failed: {e}"))?;
+        if prof {
+            eprintln!("[pill-prof] +{:5.1} ms instance+surface ({backends:?})", t0.elapsed().as_secs_f64() * 1000.0);
+        }
 
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::LowPower,
@@ -36,6 +43,10 @@ impl PillRenderer {
             force_fallback_adapter: false,
         }))
         .ok_or_else(|| "no compatible GPU adapter found".to_string())?;
+        if prof {
+            let info = adapter.get_info();
+            eprintln!("[pill-prof] +{:5.1} ms adapter={} ({:?})", t0.elapsed().as_secs_f64() * 1000.0, info.name, info.backend);
+        }
 
         let (device, queue) = pollster::block_on(adapter.request_device(
             &wgpu::DeviceDescriptor {
@@ -48,6 +59,9 @@ impl PillRenderer {
             None,
         ))
         .map_err(|e| format!("request_device failed: {e}"))?;
+        if prof {
+            eprintln!("[pill-prof] +{:5.1} ms request_device", t0.elapsed().as_secs_f64() * 1000.0);
+        }
 
         let caps = surface.get_capabilities(&adapter);
         // Prefer non-sRGB BGRA/RGBA so shader outputs display-encoded sRGB premultiplied alpha directly.
@@ -150,6 +164,9 @@ impl PillRenderer {
             multiview: None,
             cache: None,
         });
+        if prof {
+            eprintln!("[pill-prof] +{:5.1} ms create_render_pipeline", t0.elapsed().as_secs_f64() * 1000.0);
+        }
 
         Ok(Self {
             surface,

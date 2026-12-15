@@ -231,27 +231,42 @@ fn fs_main(in: Varyings) -> @location(0) vec4f {
 
     var res = vec4f(0.0);
 
+    let is_booting = motion == 10;
     let is_ready = motion == 9;
-    let ready_shell = select(1.0, sstep(0.08, 0.36, progress), is_ready);
+    let is_vortex_state = is_booting || is_ready;
+    let ready_shell = select(
+        1.0,
+        select(sstep(0.08, 0.36, progress), 0.18, is_booting),
+        is_vortex_state,
+    );
     let ready_bloom = select(
         0.0,
         sstep(0.42, 0.56, progress) * (1.0 - sstep(0.76, 0.98, progress)),
         is_ready,
     );
 
-    // 0. Ready startup: compact pill-sized optical vortex collapsing into the capsule
+    // 0. Booting / Ready startup: compact pill-sized optical vortex collapsing into the capsule.
+    // Both states share continuous `spin = t * 7.8` so Booting -> Ready has zero phase jump.
     var ready_swirl_inside = vec3f(0.0);
-    if (is_ready) {
-        let swirl_env = sstep(0.0, 0.10, progress) * (1.0 - sstep(0.30, 0.56, progress));
+    if (is_vortex_state) {
+        let swirl_env = select(
+            sstep(0.0, 0.10, progress) * (1.0 - sstep(0.30, 0.56, progress)),
+            1.0,
+            is_booting,
+        );
         if (swirl_env > 0.004) {
-            let morph_x = sstep(0.18, 0.52, progress);
+            let morph_x = select(sstep(0.18, 0.52, progress), 0.0, is_booting);
             let sp = vec2f(pt.x / mix(1.0, 2.2, morph_x), pt.y);
             let rad = length(sp);
             let ang = atan2(sp.y, sp.x);
-            let spin = progress * 13.5 - 3.6 * progress * progress;
+            let spin = t * 7.8;
 
             // Keep vortex tight (~25pt diameter, matching the 26pt pill height)
-            let r_peak = mix(10.8, 2.2, sstep(0.0, 0.46, progress));
+            let r_peak = select(
+                mix(9.8, 2.2, sstep(0.0, 0.46, progress)),
+                9.8 + 0.9 * sin(t * 3.2),
+                is_booting,
+            );
             let r_spread = mix(4.6, 3.2, morph_x);
             let r_cap = sstep(13.2, 9.2, rad);
             let r_env = sstep(0.4, 2.6, rad) * exp(-pow((rad - r_peak) / r_spread, 2.0)) * r_cap;
@@ -269,7 +284,8 @@ fn fs_main(in: Varyings) -> @location(0) vec4f {
                 sw += arm_cols[k] * strand * r_env;
             }
             // Tight luminous eye pinch as the vortex pulls inward before morphing into the pill
-            let core_glow = exp(-rad * rad / 9.5) * sstep(0.14, 0.42, progress);
+            let core_str = select(sstep(0.14, 0.42, progress), 0.38 + 0.16 * sin(t * 4.5), is_booting);
+            let core_glow = exp(-rad * rad / 9.5) * core_str;
             sw += mix(c1, c0, 0.58) * core_glow * 0.92;
             sw *= swirl_env * glow_k;
 
@@ -416,6 +432,9 @@ fn fs_main(in: Varyings) -> @location(0) vec4f {
             let w1 = -sin(nx * 3.0 + t * 0.7) * 0.9 * br * env;
             draw_strand(&light_acc, abs(pt.y - w1), 0.0, 0.40, 2.1, c1, 0.45 * br * inside_x * ribbon_vis, glow_k, aa);
             draw_strand(&light_acc, abs(pt.y - w0), 0.0, 0.46, 1.8, c0, 0.55 * br * inside_x * ribbon_vis, glow_k, aa);
+        } else if (motion == 10) {
+            // Booting: compact optical vortex spinning live while the backend initializes
+            light_acc += ready_swirl_inside * 0.95;
         } else if (motion == 9) {
             // Ready startup: vortex swirl unwinds into emerald green phosphor bloom
             light_acc += ready_swirl_inside * 0.85;

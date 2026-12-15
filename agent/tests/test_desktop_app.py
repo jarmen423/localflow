@@ -257,6 +257,37 @@ class TestDesktopAppIntegration(unittest.TestCase):
         # Raised-cosine attack guarantees zero click at sample 0
         self.assertAlmostEqual(float(audio[0, 0]), 0.0, places=5)
 
+    def test_ready_chime_wav_bytes_and_fast_import_budget(self) -> None:
+        import io
+        import subprocess
+        import wave
+        from localflow_agent.ready_chime import SAMPLE_RATE, synthesize_ready_chime_wav_bytes
+
+        wav_bytes = synthesize_ready_chime_wav_bytes(volume=0.20)
+        self.assertTrue(wav_bytes.startswith(b"RIFF"))
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            self.assertEqual(wf.getnchannels(), 2)
+            self.assertEqual(wf.getsampwidth(), 2)
+            self.assertEqual(wf.getframerate(), SAMPLE_RATE)
+            self.assertGreater(wf.getnframes(), int(SAMPLE_RATE * 0.5))
+
+        # Fresh subprocess import check: importing localflow_agent must stay light
+        # so the boot vortex launches immediately without waiting on heavy libs.
+        agent_root = str(Path(__file__).resolve().parents[1])
+        code = (
+            f"import sys; sys.path.insert(0, {agent_root!r}); "
+            "import localflow_agent; "
+            "heavy = [m for m in ('scipy','numpy','sounddevice','requests','pyautogui','dotenv') if m in sys.modules]; "
+            "print('HEAVY:' + ','.join(heavy))"
+        )
+        proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+        heavy_line = next(
+            (ln.split("HEAVY:", 1)[1] for ln in proc.stdout.splitlines() if ln.startswith("HEAVY:")),
+            "",
+        )
+        loaded_heavy = [m for m in heavy_line.split(",") if m]
+        self.assertEqual(loaded_heavy, [], f"Heavy modules imported eagerly at startup: {loaded_heavy}")
+
 
 if __name__ == "__main__":
     unittest.main()

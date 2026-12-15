@@ -20,6 +20,7 @@ pub enum PillState {
     Paused,
     Unheard,
     Done,
+    Booting,
     Ready,
     Error,
     WakeArmed,
@@ -38,6 +39,7 @@ impl PillState {
             Self::Paused => "paused",
             Self::Unheard => "unheard",
             Self::Done => "done",
+            Self::Booting => "booting",
             Self::Ready => "ready",
             Self::Error => "error",
             Self::WakeArmed => "wake_armed",
@@ -48,7 +50,8 @@ impl PillState {
     /// Shader motion profile index read by `shader.wgsl`:
     /// 0 = TTS flow, 1 = Mic radial, 2 = Refining prism, 3 = Paused,
     /// 4 = Unheard pearls, 5 = Transcribing scan, 6 = Done pulse, 7 = Error alert,
-    /// 8 = Wake armed calm breath, 9 = Ready startup swirl + green phosphor bloom.
+    /// 8 = Wake armed calm breath, 9 = Ready morph + green phosphor bloom,
+    /// 10 = Booting compact loading vortex.
     pub fn motion_code(self) -> f32 {
         match self {
             Self::Speaking => 0.0,
@@ -61,6 +64,7 @@ impl PillState {
             Self::Error => 7.0,
             Self::WakeArmed => 8.0,
             Self::Ready => 9.0,
+            Self::Booting => 10.0,
             Self::Hidden => 0.0,
         }
     }
@@ -74,6 +78,7 @@ impl PillState {
             Self::Done | Self::Error => 96.0,
             Self::Transcribing | Self::Refining => 88.0,
             Self::Unheard | Self::WakeArmed => 74.0,
+            Self::Booting => 26.0,
             Self::Hidden => 64.0,
         }
     }
@@ -232,8 +237,10 @@ pub fn default_v1_two_tone_chord(state: PillState) -> RibbonChord {
         PillState::Unheard => RibbonChord::from_hex(["#F8FAFC", "#3B82F6", "#2DD4BF", "#A78BFA"]),
         // Emerald Flare: Pearl White · Emerald · Aqua · Gold Spark (done / pasted)
         PillState::Done => RibbonChord::from_hex(["#F8FAFC", "#10B981", "#22D3EE", "#FDE047"]),
-        // Ready Ignition: Pearl White · Emerald Phosphor · Mint · Glacial Cyan (startup swirl -> green phosphor)
-        PillState::Ready => RibbonChord::from_hex(["#F8FAFC", "#10B981", "#34D399", "#22D3EE"]),
+        // Ready Ignition / Booting Vortex: Pearl White · Emerald Phosphor · Mint · Glacial Cyan
+        PillState::Booting | PillState::Ready => {
+            RibbonChord::from_hex(["#F8FAFC", "#10B981", "#34D399", "#22D3EE"])
+        }
         // Crimson Alert: Pearl White · Crimson · Amber · Rose (error / saved for recovery)
         PillState::Error => RibbonChord::from_hex(["#F8FAFC", "#F43F5E", "#FB923C", "#EC4899"]),
         // Quiet Sentinel: Pearl White · Ice Cyan · Indigo · Silver (wake-word armed)

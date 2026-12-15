@@ -31,6 +31,7 @@ enum UserEvent {
 
 struct CliArgs {
     demo: bool,
+    booting: bool,
     tcp_port: Option<u16>,
     position_top: Option<bool>,
 }
@@ -38,11 +39,13 @@ struct CliArgs {
 fn parse_args() -> CliArgs {
     let mut args = std::env::args().skip(1);
     let mut demo = false;
+    let mut booting = false;
     let mut tcp_port = Some(47821u16);
     let mut position_top = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--demo" => demo = true,
+            "--booting" => booting = true,
             "--no-tcp" => tcp_port = None,
             "--port" => {
                 if let Some(p) = args.next().and_then(|s| s.parse::<u16>().ok()) {
@@ -56,6 +59,7 @@ fn parse_args() -> CliArgs {
     }
     CliArgs {
         demo,
+        booting,
         tcp_port,
         position_top,
     }
@@ -84,6 +88,8 @@ impl PillApp {
         let mut sim = PillSim::new(theme);
         if args.demo {
             sim.set_state(PillState::Ready, None, None, None, Some(1800));
+        } else if args.booting {
+            sim.set_state(PillState::Booting, None, None, None, None);
         }
         let now = Instant::now();
         Self {

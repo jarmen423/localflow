@@ -27,8 +27,6 @@ import time
 from pathlib import Path
 from typing import Optional
 
-import requests
-
 from .config import CONFIG, CONFIG_DIR, _load_config_file, log_debug, log_error, log_info, log_warning
 
 TTS_AUDIO_DIR = CONFIG_DIR / "tts-audio"
@@ -167,6 +165,8 @@ def rewrite_for_speech(text: str, max_words: int = 160, timeout: float = 10.0) -
                     "max_completion_tokens": 700,
                     **extra,
                 }
+                import requests
+
                 resp = requests.post(url, headers=headers, json=body, timeout=timeout)
                 if resp.ok:
                     data = resp.json()
@@ -209,6 +209,8 @@ def synthesize_to_file(text: str, out_path: Path) -> Path:
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     part_path = out_path.with_suffix(".mp3.part")
+
+    import requests
 
     auth = _heygen_auth(keys)
     if auth:

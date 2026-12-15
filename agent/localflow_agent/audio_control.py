@@ -51,15 +51,28 @@ class SystemAudioController:
     # playback engine itself, plus the LocalFlow agent).
     _UNDUCKABLE_PROCESSES = {"python.exe", "pythonw.exe", "py.exe"}
 
-    def __init__(self) -> None:
+    def __init__(self, lazy: bool = False) -> None:
         self._enabled = False
+        self._initialized = False
         self._previous_mute: Optional[int] = None  # 0 or 1
         self._volume_interface = None
         self._ducked_sessions: Dict[str, float] = {}  # pid -> previous volume
 
         if sys.platform != "win32":
+            self._initialized = True
             log_debug("SystemAudioController: Not on Windows, audio mute disabled")
             return
+
+        if not lazy:
+            self.ensure_initialized()
+
+    def ensure_initialized(self) -> bool:
+        """Initialize Windows Core Audio (pycaw) once, safely deferrable off startup."""
+        if self._initialized:
+            return self.is_enabled()
+        self._initialized = True
+        if sys.platform != "win32":
+            return False
 
         try:
             from pycaw.pycaw import AudioUtilities
@@ -80,6 +93,7 @@ class SystemAudioController:
         except Exception as e:
             log_error(f'SystemAudioController: Failed to initialize Core Audio: {e}')
             self._enabled = False
+        return self.is_enabled()
 
     def is_enabled(self) -> bool:
         """Return True if audio control is available and active."""
@@ -91,6 +105,8 @@ class SystemAudioController:
 
     def mute_for_recording(self) -> bool:
         """Mute system audio for the duration of recording."""
+        if not self._initialized:
+            self.ensure_initialized()
         if not self.is_enabled():
             return False
 

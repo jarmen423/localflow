@@ -1,88 +1,141 @@
-"""Pleasant, lightweight synthesized ready chime for LocalFlow startup.
+"""Pleasant, zero-dependency synthesized ready chime for LocalFlow startup.
 
-Synthesizes a warm, crystalline celesta/glass-bell ready chime purely in NumPy
-and plays it asynchronously through `sounddevice` (both already core LocalFlow
-dependencies — zero external audio files or OS beep harshness).
+Synthesizes a warm, crystalline celesta/glass-bell ready chime (`E5 -> B5`
+perfect fifth) using Python stdlib (`math`, `array`, `wave`) so desktop startup
+pays zero NumPy/PortAudio import latency.
+
+On Windows, plays from an in-memory WAV buffer via `winsound.PlaySound`
+(instant, zero audio-device conflict with `sounddevice` mic streams). On
+macOS/Linux, falls back to `sounddevice` playback.
 """
 
 from __future__ import annotations
 
+import array
+import io
+import math
+import sys
 import threading
+import wave
 from typing import Callable, Optional
-
-import numpy as np
 
 from .config import log_debug
 
 SAMPLE_RATE = 44100
 
 
-def synthesize_ready_chime(volume: float = 0.20, sample_rate: int = SAMPLE_RATE) -> np.ndarray:
-    """Generate a gentle, studio-grade crystalline two-note ready chime (stereo float32).
-
-    Musical voicing: soft grace bloom on E5 (659.25 Hz) lifting into a warm,
-    bell-like B5 (987.77 Hz) perfect-fifth ding with delicate upper shimmer
-    and smooth raised-cosine attacks (zero clicks).
-    """
+def _synthesize_pcm16_stereo(volume: float = 0.20, sample_rate: int = SAMPLE_RATE) -> array.array:
+    """Synthesize stereo int16 PCM samples for the warm two-note ready chime."""
     vol = float(max(0.0, min(1.0, volume)))
-    duration_s = 0.78
+    duration_s = 0.72
     n = int(sample_rate * duration_s)
-    t = np.linspace(0.0, duration_s, n, endpoint=False, dtype=np.float64)
+    two_pi = 2.0 * math.pi
+    inv_sr = 1.0 / sample_rate
 
-    def _bell_tone(start_s: float, freq: float, amp: float, decay_s: float) -> np.ndarray:
-        dt = np.maximum(t - start_s, 0.0)
-        active = (t >= start_s).astype(np.float64)
-        # 5ms raised-cosine attack prevents any speaker click
-        attack = np.minimum(dt / 0.005, 1.0)
-        attack = 0.5 - 0.5 * np.cos(np.pi * attack)
-        # Fundamental + gentle 2nd harmonic + faint glassy 3rd harmonic (decays faster)
-        env1 = np.exp(-dt / decay_s)
-        env2 = np.exp(-dt / (decay_s * 0.48))
-        env3 = np.exp(-dt / (decay_s * 0.24))
-        wave = (
-            1.00 * np.sin(2.0 * np.pi * freq * dt) * env1
-            + 0.26 * np.sin(2.0 * np.pi * (freq * 2.0) * dt) * env2
-            + 0.08 * np.sin(2.0 * np.pi * (freq * 3.004) * dt) * env3
+    f1 = 659.25   # E5 soft grace bloom
+    f2 = 987.77   # B5 warm bell ding
+    f3 = 1975.53  # B6 delicate crystalline shimmer
+    t2_start = 0.070
+
+    # Precompute sample-step constants for crisp pure-Python speed (~15ms)
+    mono = [0.0] * n
+    fade_start = max(0, n - int(sample_rate * 0.04))
+    fade_len = max(1, n - fade_start)
+    peak = 1e-9
+
+    for i in range(n):
+        t = i * inv_sr
+        val = 0.0
+
+        # Note 1: soft E5 grace bloom
+        atk1 = 1.0 if t >= 0.005 else (0.5 - 0.5 * math.cos(math.pi * (t / 0.005)))
+        e1 = math.exp(-t / 0.15)
+        e1_2 = math.exp(-t / 0.072)
+        val += 0.44 * atk1 * (
+            math.sin(two_pi * f1 * t) * e1
+            + 0.24 * math.sin(two_pi * (f1 * 2.0) * t) * e1_2
         )
-        return active * attack * wave * amp
 
-    # Gentle lifting fifth: soft E5 grace bloom -> crystalline B5 ready ding
-    mono = (
-        _bell_tone(0.00, 659.25, 0.44, 0.16)
-        + _bell_tone(0.075, 987.77, 0.78, 0.24)
-        + _bell_tone(0.075, 1975.53, 0.10, 0.11)
-    )
+        # Note 2: crystalline B5 ready ding
+        if t >= t2_start:
+            dt = t - t2_start
+            atk2 = 1.0 if dt >= 0.005 else (0.5 - 0.5 * math.cos(math.pi * (dt / 0.005)))
+            e2 = math.exp(-dt / 0.23)
+            e2_2 = math.exp(-dt / 0.11)
+            e2_3 = math.exp(-dt / 0.055)
+            val += 0.78 * atk2 * (
+                math.sin(two_pi * f2 * dt) * e2
+                + 0.26 * math.sin(two_pi * (f2 * 2.0) * dt) * e2_2
+                + 0.08 * math.sin(two_pi * (f2 * 3.004) * dt) * e2_3
+            )
+            val += 0.10 * atk2 * math.sin(two_pi * f3 * dt) * e2_2
 
-    # Smooth tail fade-out over the last 40ms
-    fade_samples = min(int(sample_rate * 0.04), n)
-    if fade_samples > 0:
-        mono[-fade_samples:] *= np.linspace(1.0, 0.0, fade_samples, dtype=np.float64)
+        if i >= fade_start:
+            val *= (n - i) / fade_len
 
-    peak = float(np.max(np.abs(mono))) or 1.0
-    mono = (mono / peak) * vol
+        mono[i] = val
+        av = abs(val)
+        if av > peak:
+            peak = av
 
-    # Subtle stereo width (0.35ms Haas micro-shift feels airy on headphones/speakers)
+    scale = (vol / peak) * 32767.0
     shift = max(1, int(sample_rate * 0.00035))
-    right = np.roll(mono, shift)
-    right[:shift] = 0.0
-    stereo = np.stack([mono, right], axis=1).astype(np.float32)
-    return stereo
+    pcm = array.array("h", [0]) * (n * 2)
+    for i in range(n):
+        l_s = int(max(-32767, min(32767, mono[i] * scale)))
+        r_src = mono[i - shift] if i >= shift else 0.0
+        r_s = int(max(-32767, min(32767, r_src * scale)))
+        idx = i * 2
+        pcm[idx] = l_s
+        pcm[idx + 1] = r_s
+    return pcm
+
+
+def synthesize_ready_chime_wav_bytes(volume: float = 0.20, sample_rate: int = SAMPLE_RATE) -> bytes:
+    """Return an in-memory 16-bit stereo WAV containing the ready chime (pure stdlib)."""
+    pcm = _synthesize_pcm16_stereo(volume=volume, sample_rate=sample_rate)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm.tobytes())
+    return buf.getvalue()
+
+
+def synthesize_ready_chime(volume: float = 0.20, sample_rate: int = SAMPLE_RATE):
+    """Return stereo float32 NumPy array of the ready chime (for sounddevice/tests)."""
+    import numpy as np
+
+    pcm = _synthesize_pcm16_stereo(volume=volume, sample_rate=sample_rate)
+    arr = np.frombuffer(pcm, dtype=np.int16).reshape(-1, 2).astype(np.float32) / 32767.0
+    return arr
 
 
 def play_ready_chime_async(
     *,
-    delay_s: float = 0.52,
+    delay_s: float = 0.30,
     volume: float = 0.20,
     should_cancel: Optional[Callable[[], bool]] = None,
 ) -> threading.Thread:
     """Play the ready chime on a daemon thread after `delay_s` (synced to phosphor bloom)."""
+
     def _worker() -> None:
         try:
+            # Synthesize during the wait window so playback starts right on the beat.
+            t0 = threading.Event()
+            wav_bytes = synthesize_ready_chime_wav_bytes(volume=volume) if sys.platform == "win32" else None
             if delay_s > 0:
-                if threading.Event().wait(delay_s):
-                    return
+                t0.wait(delay_s)
             if should_cancel is not None and should_cancel():
                 return
+
+            if sys.platform == "win32" and wav_bytes is not None:
+                import winsound
+
+                winsound.PlaySound(wav_bytes, winsound.SND_MEMORY)
+                return
+
             import sounddevice as sd
 
             audio = synthesize_ready_chime(volume=volume)

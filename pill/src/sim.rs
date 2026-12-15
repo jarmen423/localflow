@@ -78,6 +78,8 @@ pub struct PillSim {
     auto_hide_total: f32,
     /// Seconds elapsed since entering the current `PillState`.
     state_elapsed: f32,
+    /// True when `Ready` transitioned seamlessly out of `Booting` (skips fade-in blink).
+    ready_from_booting: bool,
     /// Last live external amplitude timestamp so we fall back gently if silent.
     last_level_time: f32,
 }
@@ -109,6 +111,7 @@ impl PillSim {
             auto_hide_remaining: None,
             auto_hide_total: 1.55,
             state_elapsed: 0.0,
+            ready_from_booting: false,
             last_level_time: -10.0,
         }
     }
@@ -121,7 +124,8 @@ impl PillSim {
         unheard: Option<u32>,
         duration_ms: Option<u64>,
     ) {
-        let state_changed = self.state != state;
+        let prev_state = self.state;
+        let state_changed = prev_state != state;
         self.state = state;
         if state_changed || state == PillState::Ready {
             self.state_elapsed = 0.0;
@@ -134,20 +138,35 @@ impl PillSim {
         if let Some(u) = unheard {
             self.unheard_count = u;
         }
+        let from_boot = prev_state == PillState::Booting && state == PillState::Ready;
+        self.ready_from_booting = from_boot;
+
         let effective_ms = duration_ms.or_else(|| {
             if state == PillState::Ready {
-                Some(1550)
+                Some(if from_boot { 1100 } else { 1450 })
             } else {
                 None
             }
         });
         self.auto_hide_remaining = effective_ms.map(|ms| (ms as f32) / 1000.0);
-        self.auto_hide_total = effective_ms.map(|ms| (ms as f32) / 1000.0).unwrap_or(1.55).max(0.2);
+        self.auto_hide_total = effective_ms.map(|ms| (ms as f32) / 1000.0).unwrap_or(1.45).max(0.2);
 
-        if state == PillState::Ready {
-            // Start as a tight circular vortex orb that morphs cleanly into the full pill.
+        if state == PillState::Booting {
             self.width_pt = REST_HEIGHT_PT;
             self.height_pt = REST_HEIGHT_PT;
+            self.colors = self.theme.chord_for(PillState::Booting).ribbons;
+        } else if state == PillState::Ready {
+            // Keep tight circular vortex orb when fresh or already booting, then morph into pill.
+            if !from_boot {
+                self.width_pt = REST_HEIGHT_PT;
+                self.height_pt = REST_HEIGHT_PT;
+            } else {
+                // Start seamlessly right at the morph-to-pill transition (skip initial fade-in).
+                self.state_elapsed = self.auto_hide_total * 0.14;
+                if let Some(rem) = &mut self.auto_hide_remaining {
+                    *rem = (self.auto_hide_total - self.state_elapsed).max(0.2);
+                }
+            }
             self.colors = self.theme.chord_for(PillState::Ready).ribbons;
         }
 
@@ -289,14 +308,21 @@ impl PillSim {
         self.hover_t += (want_hover - self.hover_t) * (dt * 14.0).min(1.0);
 
         // Capsule geometry + visibility morph
-        let (target_w, target_h, target_alpha) = if self.state == PillState::Ready {
+        let (target_w, target_h, target_alpha) = if self.state == PillState::Booting {
+            let fade_in = (self.state_elapsed / 0.14).clamp(0.0, 1.0);
+            (REST_HEIGHT_PT, REST_HEIGHT_PT, fade_in)
+        } else if self.state == PillState::Ready {
             // Swirl orb (26x26) smoothly elongates into the full pill capsule as the vortex settles.
             let p = (self.state_elapsed / self.auto_hide_total).clamp(0.0, 1.0);
             let t_morph = ((p - 0.16) / 0.34).clamp(0.0, 1.0);
             let ease = 1.0 - (1.0 - t_morph).powi(3);
             let w = REST_HEIGHT_PT + (self.state.default_width() - REST_HEIGHT_PT) * ease;
             let fade_out = 1.0 - ((p - 0.84) / 0.16).clamp(0.0, 1.0);
-            let fade_in = (p / 0.10).clamp(0.0, 1.0);
+            let fade_in = if self.ready_from_booting {
+                1.0
+            } else {
+                (p / 0.10).clamp(0.0, 1.0)
+            };
             (w, REST_HEIGHT_PT, fade_in * fade_out)
         } else {
             let w = self.state.default_width() * (1.0 - self.hover_t) + HOVER_WIDTH_PT * self.hover_t;
@@ -308,7 +334,7 @@ impl PillSim {
         let k_geom = (dt * 15.0).min(1.0);
         self.width_pt += (target_w - self.width_pt) * k_geom;
         self.height_pt += (target_h - self.height_pt) * k_geom;
-        let k_alpha = if self.state == PillState::Ready {
+        let k_alpha = if matches!(self.state, PillState::Ready | PillState::Booting) {
             (dt * 24.0).min(1.0)
         } else {
             (dt * 14.0).min(1.0)
@@ -452,5 +478,21 @@ mod tests {
         }
         assert_eq!(sim.state, PillState::Hidden);
         assert!(sim.is_fully_hidden());
+    }
+
+    #[test]
+    fn booting_transitions_seamlessly_into_ready_without_opacity_blink() {
+        let mut sim = PillSim::new(PillTheme::default());
+        sim.set_state(PillState::Booting, None, None, None, None);
+        for _ in 0..25 {
+            sim.tick(0.016);
+        }
+        assert_eq!(sim.state, PillState::Booting);
+        assert!(sim.opacity > 0.9);
+        assert!((sim.width_pt - REST_HEIGHT_PT).abs() < 1.0);
+
+        sim.set_state(PillState::Ready, None, None, None, Some(1000));
+        sim.tick(0.016);
+        assert!(sim.opacity > 0.9, "Booting -> Ready should not fade back to 0");
     }
 }
