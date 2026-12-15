@@ -133,11 +133,12 @@ if sys.platform == "win32":
     WM_DESTROY = 0x0002
     WM_CLOSE = 0x0010
     WM_USER = 0x0400
-    WM_TRAYICON = WM_USER + 20
-    WM_LOCALFLOW_QUIT = WM_USER + 21
+    WM_APP = 0x8000
+    WM_TRAYICON = WM_APP + 20
     WM_LBUTTONUP = 0x0202
     WM_RBUTTONUP = 0x0205
     TRAY_WINDOW_TITLE = "LocalFlowTrayHost"
+    GRACEFUL_QUIT_MSG_NAME = "LocalFlow.DesktopApp.GracefulQuit"
 
     NIM_ADD = 0x00000000
     NIM_MODIFY = 0x00000001
@@ -300,11 +301,15 @@ def request_graceful_tray_shutdown() -> bool:
         user32 = ctypes.WinDLL("user32", use_last_error=True)
         user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
         user32.FindWindowW.restype = wintypes.HWND
+        user32.RegisterWindowMessageW.argtypes = [wintypes.LPCWSTR]
+        user32.RegisterWindowMessageW.restype = wintypes.UINT
         user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
         user32.PostMessageW.restype = wintypes.BOOL
         hwnd = user32.FindWindowW(None, TRAY_WINDOW_TITLE)
         if hwnd:
-            return bool(user32.PostMessageW(hwnd, WM_LOCALFLOW_QUIT, 0, 0))
+            quit_msg = user32.RegisterWindowMessageW(GRACEFUL_QUIT_MSG_NAME)
+            if quit_msg:
+                return bool(user32.PostMessageW(hwnd, quit_msg, 0, 0))
     except Exception:
         pass
     return False
@@ -376,6 +381,7 @@ class WindowsTrayIcon:
         self._owns_icon = False
         self._wndproc_ref = None
         self._taskbar_created_msg = 0
+        self._graceful_quit_msg = 0
         self._class_name = f"LocalFlowTrayWindow_{os.getpid()}"
         self._running = False
 
@@ -509,6 +515,7 @@ class WindowsTrayIcon:
         user32, shell32, kernel32 = _bind_win32_apis()
         hinstance = kernel32.GetModuleHandleW(None)
         self._taskbar_created_msg = user32.RegisterWindowMessageW("TaskbarCreated")
+        self._graceful_quit_msg = user32.RegisterWindowMessageW(GRACEFUL_QUIT_MSG_NAME)
 
         icons = ensure_icon_files()
         ico_path = icons.get("ico")
@@ -540,7 +547,8 @@ class WindowsTrayIcon:
                 nid = self._build_nid(hwnd, self._hicon)
                 shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid))
                 return 0
-            elif msg == WM_LOCALFLOW_QUIT:
+            elif self._graceful_quit_msg and msg == self._graceful_quit_msg:
+                log_info("Graceful shutdown signal received (--stop).")
                 self._on_quit()
                 return 0
             elif msg == WM_CLOSE:

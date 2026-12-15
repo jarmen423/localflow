@@ -31,6 +31,7 @@ from pynput.keyboard import (
     Controller as _KBController,
     HotKey,
     Key,
+    KeyCode,
     Listener as KeyboardListener,
 )
 
@@ -75,6 +76,72 @@ def _release_stuck_modifiers() -> None:
 TOGGLE_DEBOUNCE_SECONDS: float = 0.25
 
 
+# Map all left/right/VK modifier variants onto pynput's canonical Key objects
+# so hotkey matching is immune to pynput 1.8.2+ changing HotKey.parse('<alt_l>')
+# to KeyCode(vk=164) while Listener.canonical(Key.alt_l) returns Key.alt (<18>).
+_MODIFIER_CANONICAL_MAP = {
+    Key.alt: Key.alt,
+    Key.alt_l: Key.alt,
+    Key.alt_r: Key.alt,
+    Key.alt_gr: Key.alt,
+    Key.ctrl: Key.ctrl,
+    Key.ctrl_l: Key.ctrl,
+    Key.ctrl_r: Key.ctrl,
+    Key.shift: Key.shift,
+    Key.shift_l: Key.shift,
+    Key.shift_r: Key.shift,
+}
+
+_MODIFIER_VK_CANONICAL_MAP = {
+    18: Key.alt,    # VK_MENU
+    164: Key.alt,   # VK_LMENU
+    165: Key.alt,   # VK_RMENU (Logi Options+ HID 230 / AltGr)
+    17: Key.ctrl,   # VK_CONTROL
+    162: Key.ctrl,  # VK_LCONTROL
+    163: Key.ctrl,  # VK_RCONTROL
+    16: Key.shift,  # VK_SHIFT
+    160: Key.shift, # VK_LSHIFT
+    161: Key.shift, # VK_RSHIFT
+}
+
+# Windows OEM virtual-key fallback when synthetic injectors (e.g. Logi Options+)
+# emit a virtual key without a scan code or translated character.
+_OEM_VK_CHAR_MAP = {
+    0xBE: ".",  # VK_OEM_PERIOD
+    0xBC: ",",  # VK_OEM_COMMA
+    0xBF: "/",  # VK_OEM_2
+    0xDB: "[",  # VK_OEM_4
+    0xDD: "]",  # VK_OEM_6
+    0xBA: ";",  # VK_OEM_1
+    0xBD: "-",  # VK_OEM_MINUS
+    0xBB: "=",  # VK_OEM_PLUS
+}
+
+
+def _normalize_hotkey_token(key):
+    """Canonicalize a pynput Key/KeyCode identically for registration and events."""
+    if key in _MODIFIER_CANONICAL_MAP:
+        return _MODIFIER_CANONICAL_MAP[key]
+
+    vk = getattr(key, "vk", None)
+    if vk in _MODIFIER_VK_CANONICAL_MAP:
+        return _MODIFIER_VK_CANONICAL_MAP[vk]
+
+    char = getattr(key, "char", None)
+    if char and len(char) == 1 and ord(char) >= 32:
+        return KeyCode.from_char(char.lower())
+
+    if vk is not None:
+        if vk in _OEM_VK_CHAR_MAP:
+            return KeyCode.from_char(_OEM_VK_CHAR_MAP[vk])
+        if 0x41 <= vk <= 0x5A:  # A..Z (also fixes Ctrl+letter control chars)
+            return KeyCode.from_char(chr(vk).lower())
+        if 0x30 <= vk <= 0x39:  # 0..9
+            return KeyCode.from_char(chr(vk))
+
+    return key
+
+
 class InjectedAwareHotKeys(KeyboardListener):
     """Global hotkey listener that accepts injected keystrokes.
 
@@ -86,19 +153,14 @@ class InjectedAwareHotKeys(KeyboardListener):
 
     Injected events are exactly what these tools produce:
 
-    - Logitech Options+ "Keyboard shortcut" button mappings
+    - Logitech Options+ "Keyboard shortcut" button mappings (e.g. Right Alt + .)
     - AutoHotkey ``Send`` / ``SendInput``
     - Other macro utilities that synthesize Alt+L / Alt+.
 
-    Physical keyboard presses work; mouse→keystroke remaps do not — unless
-    we accept injected events. That is the whole point of this class.
-
-    Risk note
-    ---------
-    Accepting injected keys means a runaway macro could re-trigger a hotkey.
-    LocalFlow's hotkeys are intentional remaps (mouse buttons, stream-deck
-    style tools), so that is the desired behavior. Paste uses Ctrl+V which
-    is not a registered recording hotkey.
+    It also normalizes both parsed hotkey specs and incoming key events through
+    ``_normalize_hotkey_token`` so left/right modifier variants (``<alt_l>``,
+    ``<alt_r>``, ``<alt_gr>``, ``<ctrl_l>``, etc.) match reliably across pynput
+    1.7.x and 1.8.2+ without duplicate callbacks.
     """
 
     def __init__(self, hotkeys: Dict[str, Callable[[], None]], *args, **kwargs):
@@ -108,10 +170,16 @@ class InjectedAwareHotKeys(KeyboardListener):
             hotkeys: Map of pynput combo strings (e.g. ``"<alt_l>+l"``) to
                 zero-arg callables invoked when the combo fully presses.
         """
-        self._hotkeys = [
-            HotKey(HotKey.parse(combo), callback)
-            for combo, callback in hotkeys.items()
-        ]
+        self._hotkeys = []
+        seen_sets = set()
+        for combo, callback in hotkeys.items():
+            parsed = [_normalize_hotkey_token(k) for k in HotKey.parse(combo)]
+            key_set = frozenset(parsed)
+            if key_set in seen_sets:
+                continue
+            seen_sets.add(key_set)
+            self._hotkeys.append(HotKey(parsed, callback))
+
         super().__init__(
             on_press=self._on_press,
             on_release=self._on_release,
@@ -119,16 +187,21 @@ class InjectedAwareHotKeys(KeyboardListener):
             **kwargs,
         )
 
+    def _event_key(self, key):
+        return _normalize_hotkey_token(self.canonical(key))
+
     def _on_press(self, key, injected: bool = False) -> None:
         """Update hotkey state on key-down, including injected events."""
         # Intentionally no ``if not injected`` guard — see class docstring.
+        canon = self._event_key(key)
         for hotkey in self._hotkeys:
-            hotkey.press(self.canonical(key))
+            hotkey.press(canon)
 
     def _on_release(self, key, injected: bool = False) -> None:
         """Clear hotkey state on key-up, including injected events."""
+        canon = self._event_key(key)
         for hotkey in self._hotkeys:
-            hotkey.release(self.canonical(key))
+            hotkey.release(canon)
 
 
 

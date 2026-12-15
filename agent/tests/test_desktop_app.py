@@ -156,6 +156,60 @@ class TestDesktopAppIntegration(unittest.TestCase):
         finally:
             third.release()
 
+    def test_injected_aware_hotkeys_matches_pynput_182_and_logitech_ralt_period(self) -> None:
+        from pynput.keyboard import Key, KeyCode
+        from localflow_agent.hotkeys import InjectedAwareHotKeys
+
+        hits: list[str] = []
+        hk = InjectedAwareHotKeys(
+            {
+                "<alt_l>+l": lambda: hits.append("alt+l"),
+                "<alt_r>+l": lambda: hits.append("alt+l"),
+                "<alt_gr>+l": lambda: hits.append("alt+l"),
+                "<alt_l>+.": lambda: hits.append("alt+."),
+                "<alt_r>+.": lambda: hits.append("alt+."),
+                "<alt_gr>+.": lambda: hits.append("alt+."),
+                "<ctrl_l>+.": lambda: hits.append("ctrl+."),
+                "<ctrl_r>+.": lambda: hits.append("ctrl+."),
+                "<alt_l>+r": lambda: hits.append("alt+r"),
+                "<alt_l>+[": lambda: hits.append("alt+["),
+                "<alt_l>+]": lambda: hits.append("alt+]"),
+            }
+        )
+
+        # 1. Logitech Options+ side button sends Right Alt (Key.alt_r) + '.' injected
+        hk._on_press(Key.alt_r, injected=True)
+        hk._on_press(KeyCode.from_char("."), injected=True)
+        hk._on_release(KeyCode.from_char("."), injected=True)
+        hk._on_release(Key.alt_r, injected=True)
+
+        # 2. VK-only injected period (char=None, vk=0xBE) with Right Alt
+        hk._on_press(Key.alt_r, injected=True)
+        hk._on_press(KeyCode.from_vk(0xBE), injected=True)
+        hk._on_release(KeyCode.from_vk(0xBE), injected=True)
+        hk._on_release(Key.alt_r, injected=True)
+
+        # 3. Physical keyboard Left Alt + L
+        hk._on_press(Key.alt_l, injected=False)
+        hk._on_press(KeyCode.from_char("l"), injected=False)
+        hk._on_release(KeyCode.from_char("l"), injected=False)
+        hk._on_release(Key.alt_l, injected=False)
+
+        # 4. Secondary toggle Ctrl + .
+        hk._on_press(Key.ctrl_l, injected=True)
+        hk._on_press(KeyCode.from_vk(0xBE), injected=True)
+        hk._on_release(KeyCode.from_vk(0xBE), injected=True)
+        hk._on_release(Key.ctrl_l, injected=True)
+
+        # 5. TTS hotkeys (Alt+R, Alt+[, Alt+])
+        for ch in ("r", "[", "]"):
+            hk._on_press(Key.alt_l, injected=False)
+            hk._on_press(KeyCode.from_char(ch), injected=False)
+            hk._on_release(KeyCode.from_char(ch), injected=False)
+            hk._on_release(Key.alt_l, injected=False)
+
+        self.assertEqual(hits, ["alt+.", "alt+.", "alt+l", "ctrl+.", "alt+r", "alt+[", "alt+]"])
+
 
 if __name__ == "__main__":
     unittest.main()
