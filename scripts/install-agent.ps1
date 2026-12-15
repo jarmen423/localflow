@@ -88,6 +88,14 @@ Write-Ok "Agent files ready at $InstallDir"
 # --- Install the agent as a uv tool (editable so `git pull` updates it) ---
 Write-Step "Installing agent via uv (this may take a minute on first run)..."
 uv tool install --editable --force .
+if ($LASTEXITCODE -ne 0) {
+    Write-Warn "Default Python resolution failed; retrying with Python 3.12..."
+    uv tool install --editable --force --python 3.12 .
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "ERROR: uv tool install failed (exit $LASTEXITCODE)." -ForegroundColor Red
+        exit $LASTEXITCODE
+    }
+}
 Write-Ok "Agent installed"
 
 # Refresh PATH so the new scripts resolve in this session.
