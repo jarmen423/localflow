@@ -168,6 +168,9 @@ class Config:
     tts_forward_hotkey: str = os.getenv("LOCALFLOW_TTS_FORWARD_HOTKEY", "alt+]")
     tts_skip_hotkey: str = os.getenv("LOCALFLOW_TTS_SKIP_HOTKEY", "alt+x")
     tts_seek_step_seconds: float = _env_float("LOCALFLOW_TTS_SEEK_STEP", 1.0)
+    # Startup ready signal (compact vortex -> pill green phosphor + pleasant chime)
+    ready_sound_enabled: bool = _env_bool("LOCALFLOW_READY_SOUND", True)
+    ready_sound_volume: float = _env_float("LOCALFLOW_READY_SOUND_VOLUME", 0.20)
     mode: str = os.getenv(
         "LOCALFLOW_MODE", "developer"
     )

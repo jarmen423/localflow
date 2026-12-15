@@ -243,6 +243,20 @@ class TestDesktopAppIntegration(unittest.TestCase):
 
         self.assertEqual(hits, ["alt+."])
 
+    def test_synthesize_ready_chime_is_clean_stereo_float32(self) -> None:
+        import numpy as np
+        from localflow_agent.ready_chime import SAMPLE_RATE, synthesize_ready_chime
+
+        audio = synthesize_ready_chime(volume=0.20)
+        self.assertEqual(audio.dtype, np.float32)
+        self.assertEqual(audio.ndim, 2)
+        self.assertEqual(audio.shape[1], 2)
+        self.assertGreater(audio.shape[0], int(SAMPLE_RATE * 0.5))
+        self.assertTrue(np.all(np.isfinite(audio)))
+        self.assertAlmostEqual(float(np.max(np.abs(audio))), 0.20, places=2)
+        # Raised-cosine attack guarantees zero click at sample 0
+        self.assertAlmostEqual(float(audio[0, 0]), 0.0, places=5)
+
 
 if __name__ == "__main__":
     unittest.main()

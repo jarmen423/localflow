@@ -83,7 +83,7 @@ impl PillApp {
         }
         let mut sim = PillSim::new(theme);
         if args.demo {
-            sim.set_state(PillState::Speaking, Some(0.65), Some(0.35), Some(2), None);
+            sim.set_state(PillState::Ready, None, None, None, Some(1800));
         }
         let now = Instant::now();
         Self {
@@ -149,6 +149,10 @@ impl PillApp {
             return;
         }
         let elapsed = self.demo_start.elapsed().as_secs_f32();
+        if elapsed < 2.2 {
+            // Showcase the startup swirl -> emerald phosphor ignition at the start of --demo.
+            return;
+        }
         let cycle = [
             PillState::Speaking,
             PillState::Dictating,
@@ -157,7 +161,7 @@ impl PillApp {
             PillState::Unheard,
             PillState::Transcribing,
         ];
-        let idx = ((elapsed / 4.5) as usize) % cycle.len();
+        let idx = (((elapsed - 2.2) / 4.5) as usize) % cycle.len();
         let st = cycle[idx];
         if st != self.sim.state {
             self.sim

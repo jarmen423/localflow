@@ -72,8 +72,12 @@ pub struct PillSim {
     hist: [f32; 64],
     accum_dt: f32,
 
-    /// Optional auto-hide countdown (used for brief `Done` / `Error` flashes).
+    /// Optional auto-hide countdown (used for brief `Done` / `Ready` / `Error` flashes).
     auto_hide_remaining: Option<f32>,
+    /// Total duration of the current timed state (for normalized `0..1` intro/outro shaders).
+    auto_hide_total: f32,
+    /// Seconds elapsed since entering the current `PillState`.
+    state_elapsed: f32,
     /// Last live external amplitude timestamp so we fall back gently if silent.
     last_level_time: f32,
 }
@@ -103,6 +107,8 @@ impl PillSim {
             hist: [0.0; 64],
             accum_dt: 0.0,
             auto_hide_remaining: None,
+            auto_hide_total: 1.55,
+            state_elapsed: 0.0,
             last_level_time: -10.0,
         }
     }
@@ -115,7 +121,11 @@ impl PillSim {
         unheard: Option<u32>,
         duration_ms: Option<u64>,
     ) {
+        let state_changed = self.state != state;
         self.state = state;
+        if state_changed || state == PillState::Ready {
+            self.state_elapsed = 0.0;
+        }
         if let Some(l) = level {
             self.set_level(l, progress);
         } else if let Some(p) = progress {
@@ -124,7 +134,23 @@ impl PillSim {
         if let Some(u) = unheard {
             self.unheard_count = u;
         }
-        self.auto_hide_remaining = duration_ms.map(|ms| (ms as f32) / 1000.0);
+        let effective_ms = duration_ms.or_else(|| {
+            if state == PillState::Ready {
+                Some(1550)
+            } else {
+                None
+            }
+        });
+        self.auto_hide_remaining = effective_ms.map(|ms| (ms as f32) / 1000.0);
+        self.auto_hide_total = effective_ms.map(|ms| (ms as f32) / 1000.0).unwrap_or(1.55).max(0.2);
+
+        if state == PillState::Ready {
+            // Start as a tight circular vortex orb that morphs cleanly into the full pill.
+            self.width_pt = REST_HEIGHT_PT;
+            self.height_pt = REST_HEIGHT_PT;
+            self.colors = self.theme.chord_for(PillState::Ready).ribbons;
+        }
+
         if !state.supports_timeline_hover() {
             self.dragging_rail = false;
             self.hover_zone = HoverZone::None;
@@ -215,6 +241,7 @@ impl PillSim {
 
     fn step_fixed(&mut self, dt: f32) {
         self.time_s += dt;
+        self.state_elapsed += dt;
 
         if let Some(rem) = &mut self.auto_hide_remaining {
             *rem -= dt;
@@ -262,14 +289,31 @@ impl PillSim {
         self.hover_t += (want_hover - self.hover_t) * (dt * 14.0).min(1.0);
 
         // Capsule geometry + visibility morph
-        let target_w = self.state.default_width() * (1.0 - self.hover_t) + HOVER_WIDTH_PT * self.hover_t;
-        let target_h = REST_HEIGHT_PT * (1.0 - self.hover_t) + HOVER_HEIGHT_PT * self.hover_t;
-        let target_alpha = if self.state == PillState::Hidden { 0.0 } else { 1.0 };
+        let (target_w, target_h, target_alpha) = if self.state == PillState::Ready {
+            // Swirl orb (26x26) smoothly elongates into the full pill capsule as the vortex settles.
+            let p = (self.state_elapsed / self.auto_hide_total).clamp(0.0, 1.0);
+            let t_morph = ((p - 0.16) / 0.34).clamp(0.0, 1.0);
+            let ease = 1.0 - (1.0 - t_morph).powi(3);
+            let w = REST_HEIGHT_PT + (self.state.default_width() - REST_HEIGHT_PT) * ease;
+            let fade_out = 1.0 - ((p - 0.84) / 0.16).clamp(0.0, 1.0);
+            let fade_in = (p / 0.10).clamp(0.0, 1.0);
+            (w, REST_HEIGHT_PT, fade_in * fade_out)
+        } else {
+            let w = self.state.default_width() * (1.0 - self.hover_t) + HOVER_WIDTH_PT * self.hover_t;
+            let h = REST_HEIGHT_PT * (1.0 - self.hover_t) + HOVER_HEIGHT_PT * self.hover_t;
+            let a = if self.state == PillState::Hidden { 0.0 } else { 1.0 };
+            (w, h, a)
+        };
 
-        let k_geom = (dt * 13.0).min(1.0);
+        let k_geom = (dt * 15.0).min(1.0);
         self.width_pt += (target_w - self.width_pt) * k_geom;
         self.height_pt += (target_h - self.height_pt) * k_geom;
-        self.opacity += (target_alpha - self.opacity) * (dt * 14.0).min(1.0);
+        let k_alpha = if self.state == PillState::Ready {
+            (dt * 24.0).min(1.0)
+        } else {
+            (dt * 14.0).min(1.0)
+        };
+        self.opacity += (target_alpha - self.opacity) * k_alpha;
 
         // Smooth chromatic transition toward active state's 4-ribbon chord
         let chord = self.theme.chord_for(self.state);
@@ -302,10 +346,15 @@ impl PillSim {
         } else {
             -1.0
         };
+        let effective_progress = if self.state == PillState::Ready {
+            (self.state_elapsed / self.auto_hide_total).clamp(0.0, 1.0)
+        } else {
+            self.progress
+        };
         PillUniforms {
             screen: [res_x, res_y, dpr, 1.0],
             geom: [self.width_pt, self.height_pt, self.opacity, self.hover_t],
-            timing: [self.time_s, self.level, self.progress, self.state.motion_code()],
+            timing: [self.time_s, self.level, effective_progress, self.state.motion_code()],
             flags: [
                 if self.state == PillState::Paused { 1.0 } else { 0.0 },
                 self.unheard_count.min(4) as f32,
@@ -381,5 +430,27 @@ mod tests {
         sim.update_pointer(true, 0.0);
         assert!(matches!(sim.on_scroll(-1.0), Some(PillAction::SeekRel { seconds }) if seconds == -1.0));
         assert!(matches!(sim.on_scroll(1.0), Some(PillAction::SeekRel { seconds }) if seconds == 1.0));
+    }
+
+    #[test]
+    fn ready_state_morphs_from_orb_to_pill_and_auto_hides() {
+        let mut sim = PillSim::new(PillTheme::default());
+        sim.set_state(PillState::Ready, None, None, None, Some(1500));
+        assert!((sim.width_pt - REST_HEIGHT_PT).abs() < 1.0);
+
+        // Mid-animation (~0.8s): expanded into full capsule and visible
+        for _ in 0..50 {
+            sim.tick(0.016);
+        }
+        assert_eq!(sim.state, PillState::Ready);
+        assert!(sim.width_pt > 100.0, "Ready pill should elongate into capsule: {}", sim.width_pt);
+        assert!(sim.opacity > 0.8);
+
+        // After full duration + fade-out: hidden cleanly
+        for _ in 0..90 {
+            sim.tick(0.016);
+        }
+        assert_eq!(sim.state, PillState::Hidden);
+        assert!(sim.is_fully_hidden());
     }
 }

@@ -231,10 +231,71 @@ fn fs_main(in: Varyings) -> @location(0) vec4f {
 
     var res = vec4f(0.0);
 
+    let is_ready = motion == 9;
+    let ready_shell = select(1.0, sstep(0.08, 0.36, progress), is_ready);
+    let ready_bloom = select(
+        0.0,
+        sstep(0.42, 0.56, progress) * (1.0 - sstep(0.76, 0.98, progress)),
+        is_ready,
+    );
+
+    // 0. Ready startup: compact pill-sized optical vortex collapsing into the capsule
+    var ready_swirl_inside = vec3f(0.0);
+    if (is_ready) {
+        let swirl_env = sstep(0.0, 0.10, progress) * (1.0 - sstep(0.30, 0.56, progress));
+        if (swirl_env > 0.004) {
+            let morph_x = sstep(0.18, 0.52, progress);
+            let sp = vec2f(pt.x / mix(1.0, 2.2, morph_x), pt.y);
+            let rad = length(sp);
+            let ang = atan2(sp.y, sp.x);
+            let spin = progress * 13.5 - 3.6 * progress * progress;
+
+            // Keep vortex tight (~25pt diameter, matching the 26pt pill height)
+            let r_peak = mix(10.8, 2.2, sstep(0.0, 0.46, progress));
+            let r_spread = mix(4.6, 3.2, morph_x);
+            let r_cap = sstep(13.2, 9.2, rad);
+            let r_env = sstep(0.4, 2.6, rad) * exp(-pow((rad - r_peak) / r_spread, 2.0)) * r_cap;
+
+            // Differential angular shear: faster whirlpool pull near the eye of the vortex
+            let vortex_twist = (1.0 - 0.52 * morph_x) * (4.4 / (rad + 2.3) + rad * 0.14);
+
+            var sw = vec3f(0.0);
+            var arm_cols = array<vec3f, 4>(c0, c1, c2, c3);
+            for (var k = 0; k < 4; k++) {
+                let ph = ang - spin + vortex_twist + f32(k) * 1.5707963;
+                let d_ang = abs(atan2(sin(ph), cos(ph)));
+                let arc_d = d_ang * max(rad, 1.8);
+                let strand = exp(-arc_d * arc_d / 0.85) + 0.36 * exp(-arc_d * arc_d / 4.2);
+                sw += arm_cols[k] * strand * r_env;
+            }
+            // Tight luminous eye pinch as the vortex pulls inward before morphing into the pill
+            let core_glow = exp(-rad * rad / 9.5) * sstep(0.14, 0.42, progress);
+            sw += mix(c1, c0, 0.58) * core_glow * 0.92;
+            sw *= swirl_env * glow_k;
+
+            ready_swirl_inside = sw;
+
+            // Outer vortex rim clipped tightly around the pill footprint
+            let outer_mask = 1.0 - shape * ready_shell;
+            let sw_map = sw / (vec3f(1.0) + sw * 0.55);
+            let sw_max = max(sw_map.r, max(sw_map.g, sw_map.b));
+            if (sw_max > 0.003 && outer_mask > 0.003) {
+                comp(&res, sw_map / max(sw_max, 1e-4), clamp(sw_max * 0.92, 0.0, 0.92) * outer_mask);
+            }
+        }
+
+        // Tight emerald phosphor aura hugging the capsule edge during the ready bloom
+        if (ready_bloom > 0.004) {
+            let halo_d = max(d, 0.0);
+            let green_aura = exp(-halo_d * halo_d / 11.0) * 0.32 * ready_bloom * glow_k * (1.0 - shape);
+            comp(&res, mix(c1, c2, 0.45), green_aura);
+        }
+    }
+
     // 1. Liquid Glass SDF Shell: tight contact shadow + soft ambient shadow
     let contact_d = rounded_box(pt - vec2f(0.0, 0.95), hs, r);
     let ambient_d = rounded_box(pt - vec2f(0.0, 2.6), hs, r);
-    let thrown = 0.44 * falloff(contact_d, 1.35) + 0.17 * falloff(ambient_d, 4.4);
+    let thrown = (0.44 * falloff(contact_d, 1.35) + 0.17 * falloff(ambient_d, 4.4)) * ready_shell;
     comp(&res, vec3f(0.0), thrown * (1.0 - shape));
 
     // Smoked obsidian glass body
@@ -243,11 +304,11 @@ fn fs_main(in: Varyings) -> @location(0) vec4f {
         vec3f(0.024, 0.026, 0.033),
         clamp((pt.y + hs.y) / max(height, 1.0), 0.0, 1.0),
     );
-    comp(&res, body_col, 0.965 * shape);
+    comp(&res, body_col, 0.965 * shape * ready_shell);
 
     // 0.5pt outer dark seal (razor sharp on white web pages)
     let seal = cov(abs(d - 0.25) - 0.25, edge_aa);
-    comp(&res, vec3f(0.0), 0.56 * seal);
+    comp(&res, vec3f(0.0), 0.56 * seal * ready_shell);
 
     // Faint Leica center-axis micro-graduation ticks (fade out when timeline opens)
     let pad = 8.5;
@@ -259,7 +320,7 @@ fn fs_main(in: Varyings) -> @location(0) vec4f {
 
     let tick_cell = ((pt.x + 2.0) - 4.0 * floor((pt.x + 2.0) / 4.0)) - 2.0;
     let tick_mask = cov(abs(tick_cell) - 0.24, aa) * cov(abs(pt.y) - 1.2, aa) * inside_x;
-    comp(&res, vec3f(0.86, 0.90, 0.96), 0.065 * ribbon_vis * tick_mask * shape);
+    comp(&res, vec3f(0.86, 0.90, 0.96), 0.065 * ribbon_vis * tick_mask * shape * ready_shell);
 
     // 2. Optical 4-Ribbon Harmonic Field
     var light_acc = vec3f(0.0);
@@ -355,6 +416,40 @@ fn fs_main(in: Varyings) -> @location(0) vec4f {
             let w1 = -sin(nx * 3.0 + t * 0.7) * 0.9 * br * env;
             draw_strand(&light_acc, abs(pt.y - w1), 0.0, 0.40, 2.1, c1, 0.45 * br * inside_x * ribbon_vis, glow_k, aa);
             draw_strand(&light_acc, abs(pt.y - w0), 0.0, 0.46, 1.8, c0, 0.55 * br * inside_x * ribbon_vis, glow_k, aa);
+        } else if (motion == 9) {
+            // Ready startup: vortex swirl unwinds into emerald green phosphor bloom
+            light_acc += ready_swirl_inside * 0.85;
+
+            let ribbon_in = sstep(0.28, 0.52, progress);
+            let wave_pos = max(progress - 0.42, 0.0) * 3.1;
+            let wf = exp(-pow((abs(nx) - wave_pos) * 4.0, 2.0))
+                * sstep(0.40, 0.48, progress)
+                * (1.0 - sstep(0.80, 0.98, progress));
+
+            // Lush emerald phosphor flood inside the capsule when the ready chime rings
+            let phosphor_col = vec3f(0.08, 0.95, 0.58);
+            let bed_bloom = (0.24 * ready_bloom + 0.34 * wf) * (1.0 - 0.42 * abs(nx)) * exp(-pt.y * pt.y / 48.0);
+            light_acc += phosphor_col * bed_bloom * glow_k;
+
+            if (ribbon_in > 0.005) {
+                let twist = (1.0 - sstep(0.30, 0.62, progress)) * 4.6;
+                let amp_b = twist + (1.7 * ready_bloom + 1.8 * wf);
+                let w3 = cos(nx * 3.4 - t * 4.4) * (amp_b * 0.62) * env;
+                let w2 = sin(nx * 4.2 + t * 5.0) * (amp_b * 0.82) * env;
+                let w1 = -sin(nx * 4.8 - t * 5.6) * (amp_b * 0.95) * env;
+                let w0 = sin(nx * 5.6 + t * 6.2) * (amp_b * 0.58) * env;
+
+                let boost_g = glow_k * (1.0 + 0.95 * ready_bloom + 0.65 * wf);
+                let inten = ribbon_in * (0.48 + 0.68 * ready_bloom + 0.55 * wf) * inside_x;
+                if (ribbon_count >= 4) {
+                    draw_strand(&light_acc, abs(pt.y - w3), 0.0, 0.48, 2.2, c3, inten * 0.72, boost_g, aa);
+                }
+                if (ribbon_count >= 3) {
+                    draw_strand(&light_acc, abs(pt.y - w2), 0.0, 0.56, 2.5, c2, inten * 0.96, boost_g, aa);
+                }
+                draw_strand(&light_acc, abs(pt.y - w1), 0.0, 0.64, 2.6, c1, inten * 1.12, boost_g, aa);
+                draw_strand(&light_acc, abs(pt.y - w0), 0.0, 0.54, 1.8, c0, inten * 0.98, boost_g, aa);
+            }
         } else {
             // Active Voice: motion 0 = TTS L->R flow, motion 1 = Mic radial center-out
             let u_x = (nx + 1.0) * 0.5;
@@ -474,8 +569,9 @@ fn fs_main(in: Varyings) -> @location(0) vec4f {
     let top = clamp(-n.y, 0.0, 1.0);
     let bot = clamp(n.y, 0.0, 1.0);
     let rim_line = cov(abs(d + 0.28) - 0.28, edge_aa);
-    let rim_col = mix(vec3f(0.96, 0.97, 1.0), mix(c1, c2, 0.5 + 0.5 * nx), 0.14);
-    let lit = 0.045 + 0.46 * pow(top, 1.8) + 0.025 * bot;
+    let base_rim = mix(vec3f(0.96, 0.97, 1.0), mix(c1, c2, 0.5 + 0.5 * nx), 0.14);
+    let rim_col = mix(base_rim, vec3f(0.34, 1.0, 0.72), 0.62 * ready_bloom);
+    let lit = (0.045 + (0.46 + 0.30 * ready_bloom) * pow(top, 1.8) + (0.025 + 0.16 * ready_bloom) * bot) * ready_shell;
     comp(&res, rim_col, lit * rim_line);
 
     // Master opacity + outer 4pt window edge safety fade

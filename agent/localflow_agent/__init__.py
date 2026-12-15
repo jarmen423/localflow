@@ -92,6 +92,7 @@ from .recording_overlay import RecordingOverlay
 from .pill_client import PillOverlay, find_pill_binary, notify_running_pill
 from .tts_player import TtsPlayer
 from .pill_customizer import run_color_picker
+from .ready_chime import play_ready_chime_async
 from .desktop_app import (
     ensure_desktop_app_installed,
     find_gui_launcher,
@@ -309,7 +310,42 @@ class LocalFlowAgent:
             "LOCALFLOW_GHOST_MODE",
             CONFIG.ghost_mode,
         )
+        self.ready_sound_enabled = _bool_setting(
+            config_data,
+            "ready_sound_enabled",
+            "LOCALFLOW_READY_SOUND",
+            CONFIG.ready_sound_enabled,
+        )
+        self.ready_sound_volume = max(
+            0.0,
+            min(
+                1.0,
+                _float_setting(
+                    config_data,
+                    "ready_sound_volume",
+                    "LOCALFLOW_READY_SOUND_VOLUME",
+                    CONFIG.ready_sound_volume,
+                ),
+            ),
+        )
         self.audio_controller = SystemAudioController()
+
+    def play_ready_signal(self, duration_ms: int = 1550) -> None:
+        """Show the startup vortex -> pill emerald phosphor pulse and play the ready chime."""
+        try:
+            if hasattr(self.overlay, "set_state"):
+                self.overlay.set_state("ready", duration_ms=duration_ms)
+        except Exception as exc:
+            log_debug(f"Ready pill animation skipped: {exc}")
+
+        if self.ready_sound_enabled and self.ready_sound_volume > 0.0:
+            # Delay chime ~0.58s so it rings right as the vortex snaps into the pill
+            # and the emerald green phosphor blooms across the capsule.
+            play_ready_chime_async(
+                delay_s=0.58,
+                volume=self.ready_sound_volume,
+                should_cancel=lambda: (not self.running) or self.recorder.is_recording(),
+            )
 
     # ------------------------------------------------------------------
     # Recording lifecycle (called by hotkey callbacks)
@@ -672,7 +708,10 @@ class LocalFlowAgent:
         instance_guard = SingleInstanceGuard()
         if not instance_guard.acquire():
             log_info("LocalFlow is already running (check your system tray).")
-            notify_running_pill({"cmd": "state", "state": "done", "duration_ms": 700})
+            notify_running_pill({"cmd": "state", "state": "ready", "duration_ms": 1350})
+            if self.ready_sound_enabled and self.ready_sound_volume > 0.0:
+                t = play_ready_chime_async(delay_s=0.52, volume=self.ready_sound_volume)
+                t.join(timeout=1.6)
             return
 
         pid_file = CONFIG_DIR / "agent.pid"
@@ -704,6 +743,9 @@ class LocalFlowAgent:
         log_info(f"Translation toggle: {self.translate_hotkey} (currently {'ON' if self.translate_mode_active else 'OFF'})")
         log_info("Press the hotkey to start recording, release to stop and transcribe.")
         log_info("Press Ctrl+C to exit.")
+
+        # Everything (tray + global hotkeys) is armed — show the ready vortex + chime.
+        self.play_ready_signal()
 
         try:
             while self.running:
@@ -1680,7 +1722,7 @@ def main() -> None:
     probe = SingleInstanceGuard()
     if not probe.acquire():
         print("LocalFlow is already running (check your system tray). Run `localflow-agent --stop` to stop it.")
-        notify_running_pill({"cmd": "state", "state": "done", "duration_ms": 700})
+        notify_running_pill({"cmd": "state", "state": "ready", "duration_ms": 1350})
         sys.exit(0)
     probe.release()
 
