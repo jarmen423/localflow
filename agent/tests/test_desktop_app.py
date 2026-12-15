@@ -157,8 +157,13 @@ class TestDesktopAppIntegration(unittest.TestCase):
             third.release()
 
     def test_injected_aware_hotkeys_matches_pynput_182_and_logitech_ralt_period(self) -> None:
-        from pynput.keyboard import Key, KeyCode
-        from localflow_agent.hotkeys import InjectedAwareHotKeys
+        try:
+            from pynput.keyboard import Key, KeyCode
+            from localflow_agent.hotkeys import InjectedAwareHotKeys
+        except ImportError as exc:
+            if sys.platform.startswith("linux") and "DISPLAY" not in __import__("os").environ:
+                self.skipTest(f"Headless Linux without DISPLAY: {exc}")
+            raise
 
         hits: list[str] = []
         hk = InjectedAwareHotKeys(
@@ -211,8 +216,13 @@ class TestDesktopAppIntegration(unittest.TestCase):
         self.assertEqual(hits, ["alt+.", "alt+.", "alt+l", "ctrl+.", "alt+r", "alt+[", "alt+]"])
 
     def test_paste_ctrl_v_after_alt_period_cannot_retrigger_ctrl_period(self) -> None:
-        from pynput.keyboard import Key, KeyCode
-        from localflow_agent.hotkeys import InjectedAwareHotKeys
+        try:
+            from pynput.keyboard import Key, KeyCode
+            from localflow_agent.hotkeys import InjectedAwareHotKeys
+        except ImportError as exc:
+            if sys.platform.startswith("linux") and "DISPLAY" not in __import__("os").environ:
+                self.skipTest(f"Headless Linux without DISPLAY: {exc}")
+            raise
 
         hits: list[str] = []
         pasting = {"active": False}
