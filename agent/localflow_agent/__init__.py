@@ -692,7 +692,7 @@ class LocalFlowAgent:
                 on_quit=_request_quit,
                 on_pause_tts=self.tts_player.toggle_pause,
                 on_stop_tts=self.tts_player.stop,
-                on_open_recovery=lambda: _open_recovery_console(self, open_browser=True),
+                on_open_recovery=lambda: _open_recovery_console(self, open_browser=True, background=True),
                 hotkey_label=_pretty_hotkey(self.hotkey),
                 tts_hotkey_label=_pretty_hotkey(self.tts_hotkey),
             )
@@ -932,11 +932,15 @@ def _print_replay_result(result: dict) -> None:
 # ============================================
 
 
-def _open_recovery_console(agent: LocalFlowAgent, open_browser: bool = True) -> Path:
-    """Generate the local Recovery & History Console HTML and optionally open it."""
+def _open_recovery_console(
+    agent: LocalFlowAgent,
+    open_browser: bool = True,
+    background: bool = False,
+) -> Path:
+    """Generate the local Recovery & History Console HTML and serve it for Explorer actions."""
     from .history import _enumerate_history
     from .recovery import _enumerate_failed_recordings
-    from .recovery_console import generate_recovery_console
+    from .recovery_console import generate_recovery_console, serve_recovery_console
 
     failed_entries = _enumerate_failed_recordings(agent.failed_recordings_dir)
     history_entries = _enumerate_history(agent.history_dir)
@@ -954,7 +958,27 @@ def _open_recovery_console(agent: LocalFlowAgent, open_browser: bool = True) -> 
         f"Successful: {len(history_entries)} (copy saved text, no API call)"
     )
     if open_browser:
-        _open_in_browser(html_path)
+        if background:
+            threading.Thread(
+                target=serve_recovery_console,
+                kwargs={
+                    "html_path": html_path,
+                    "failed_dir": agent.failed_recordings_dir,
+                    "history_dir": agent.history_dir,
+                    "open_browser": True,
+                    "auto_close_on_tab_exit": True,
+                },
+                name="localflow-recovery-ui",
+                daemon=True,
+            ).start()
+        else:
+            serve_recovery_console(
+                html_path=html_path,
+                failed_dir=agent.failed_recordings_dir,
+                history_dir=agent.history_dir,
+                open_browser=True,
+                auto_close_on_tab_exit=True,
+            )
     return html_path
 
 

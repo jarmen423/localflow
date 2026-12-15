@@ -298,6 +298,77 @@ class TestDesktopAppIntegration(unittest.TestCase):
         loaded_heavy = [m for m in heavy_line.split(",") if m]
         self.assertEqual(loaded_heavy, [], f"Heavy modules imported eagerly at startup: {loaded_heavy}")
 
+    def test_fast_env_loader_strips_inline_comments_and_quotes(self) -> None:
+        import os
+        from localflow_agent.config import _load_env_file_fast
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            env_file.write_text(
+                "\n".join(
+                    [
+                        "# full-line comment",
+                        "LF_TEST_UNQUOTED=gsk_abc123   # inline comment",
+                        "LF_TEST_QUOTED=\"keep # inside\" # trailing comment",
+                        "export LF_TEST_SINGLE='val#1'",
+                        "LF_TEST_MODE=cloud # cloud or local",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            keys = ("LF_TEST_UNQUOTED", "LF_TEST_QUOTED", "LF_TEST_SINGLE", "LF_TEST_MODE")
+            for k in keys:
+                os.environ.pop(k, None)
+            try:
+                _load_env_file_fast(env_file)
+                self.assertEqual(os.environ["LF_TEST_UNQUOTED"], "gsk_abc123")
+                self.assertEqual(os.environ["LF_TEST_QUOTED"], "keep # inside")
+                self.assertEqual(os.environ["LF_TEST_SINGLE"], "val#1")
+                self.assertEqual(os.environ["LF_TEST_MODE"], "cloud")
+            finally:
+                for k in keys:
+                    os.environ.pop(k, None)
+
+    def test_recovery_console_has_copy_path_and_explorer_buttons_with_root_guard(self) -> None:
+        from localflow_agent.recovery_console import generate_recovery_console, reveal_in_file_manager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            failed_dir = Path(tmp) / "failed"
+            history_dir = Path(tmp) / "history"
+            outside = Path(tmp) / "secret.txt"
+            failed_dir.mkdir()
+            history_dir.mkdir()
+            outside.write_text("nope", encoding="utf-8")
+
+            wav = failed_dir / "sample.wav"
+            wav.write_bytes(b"RIFF")
+            html_path = generate_recovery_console(
+                [
+                    {
+                        "path": wav,
+                        "status": "pending",
+                        "recovered": False,
+                        "mode": "raw",
+                        "age_hours": 0.5,
+                        "translate": False,
+                        "error": "500",
+                    }
+                ],
+                [],
+                failed_dir=failed_dir,
+                history_dir=history_dir,
+                failed_retention_hours=72.0,
+                history_retention_hours=72.0,
+            )
+            html_text = html_path.read_text(encoding="utf-8")
+            self.assertIn("Copy audio path", html_text)
+            self.assertIn("Open in Explorer", html_text)
+            self.assertIn("Open Failed Folder", html_text)
+            self.assertIn("/api/reveal", html_text)
+            # Path traversal outside allowed_roots must be rejected
+            self.assertFalse(reveal_in_file_manager(outside, [failed_dir, history_dir]))
+
 
 if __name__ == "__main__":
     unittest.main()
