@@ -111,6 +111,52 @@ if [[ ":$PATH:" != *":$HOME/.local/bin:"* ]]; then
     warn "Added $HOME/.local/bin to your PATH. Run 'source ~/.bashrc' or 'source ~/.zshrc'."
 fi
 
+# --- Install native GPU shader pill binary (localflow-pill) ---
+step "Installing native GPU shader pill (localflow-pill)..."
+mkdir -p "$HOME/.local/bin"
+PILL_DEST="$HOME/.local/bin/localflow-pill"
+ARCH="$(uname -m)"
+PILL_ASSET=""
+if [ "$OS" = "linux" ] && [ "$ARCH" = "x86_64" ]; then
+    PILL_ASSET="localflow-pill-linux-x86_64"
+elif [ "$OS" = "macos" ] && [ "$ARCH" = "arm64" ]; then
+    PILL_ASSET="localflow-pill-macos-arm64"
+elif [ "$OS" = "macos" ] && [ "$ARCH" = "x86_64" ]; then
+    PILL_ASSET="localflow-pill-macos-x86_64"
+fi
+
+PILL_READY=false
+if [ -n "$PILL_ASSET" ]; then
+    PILL_URL="https://github.com/jarmen423/localflow/releases/latest/download/${PILL_ASSET}"
+    if curl -fsSL --connect-timeout 15 --max-time 60 "$PILL_URL" -o "${PILL_DEST}.tmp" 2>/dev/null; then
+        if [ -s "${PILL_DEST}.tmp" ]; then
+            mv "${PILL_DEST}.tmp" "$PILL_DEST"
+            chmod +x "$PILL_DEST"
+            PILL_READY=true
+            ok "Installed prebuilt GPU shader pill: $PILL_DEST"
+        else
+            rm -f "${PILL_DEST}.tmp"
+        fi
+    else
+        rm -f "${PILL_DEST}.tmp"
+    fi
+fi
+
+if [ "$PILL_READY" = false ] && command -v cargo &>/dev/null && [ -f "$INSTALL_DIR/pill/Cargo.toml" ]; then
+    warn "Prebuilt pill download unavailable; building locally with Cargo..."
+    if (cd "$INSTALL_DIR/pill" && cargo build --release) && [ -f "$INSTALL_DIR/pill/target/release/localflow-pill" ]; then
+        cp "$INSTALL_DIR/pill/target/release/localflow-pill" "$PILL_DEST"
+        chmod +x "$PILL_DEST"
+        PILL_READY=true
+        ok "Built GPU shader pill locally: $PILL_DEST"
+    else
+        warn "Local pill build failed; falling back to basic Tkinter overlay."
+    fi
+fi
+if [ "$PILL_READY" = false ]; then
+    warn "GPU shader pill binary not installed (will fall back to basic Tkinter overlay)."
+fi
+
 # --- Register desktop app entries & app icon ---
 step "Registering LocalFlow desktop application..."
 if "$HOME/.local/bin/localflow-agent" --install-app 2>/dev/null || localflow-agent --install-app; then
@@ -172,13 +218,18 @@ if [ -f "$ConfigPath" ]; then
     fi
 fi
 if [ "$HasApiKey" = false ]; then
-    step "First-run setup detected — launching the setup wizard..."
-    echo "  (The wizard will save your Groq API key and validate the install.)"
-    echo ""
-    if localflow-agent --setup; then
-        :
+    if [ -t 0 ]; then
+        step "First-run setup detected — launching the setup wizard..."
+        echo "  (The wizard will save your Groq API key and validate the install.)"
+        echo ""
+        localflow-agent --setup || warn "Setup wizard failed. You can re-run it any time with: localflow-agent --setup"
+    elif [ -c /dev/tty ] && (true </dev/tty) 2>/dev/null; then
+        step "First-run setup detected — launching the setup wizard..."
+        echo "  (The wizard will save your Groq API key and validate the install.)"
+        echo ""
+        localflow-agent --setup </dev/tty || warn "Setup wizard failed. You can re-run it any time with: localflow-agent --setup"
     else
-        warn "Setup wizard failed. You can re-run it any time with: localflow-agent --setup"
+        warn "No Groq API key found yet. Run 'localflow-agent --setup' in an interactive terminal to configure it."
     fi
 fi
 echo ""

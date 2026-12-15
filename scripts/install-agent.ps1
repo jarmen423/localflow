@@ -21,6 +21,7 @@
 #>
 
 $ErrorActionPreference = "Stop"
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }
 
 # Configuration
 $RepoUrl = "https://github.com/jarmen423/localflow.git"
@@ -108,6 +109,43 @@ if (-not $AgentExe -and (Test-Path "$LocalBin\localflow-agent.exe")) {
 Write-Ok "Desktop app launcher: localflow (windowless GUI)"
 Write-Ok "Console commands:     localflow-agent, localflow-recover"
 
+# --- Install native GPU shader pill binary (localflow-pill.exe) ---
+Write-Step "Installing native GPU shader pill (localflow-pill)..."
+New-Item -ItemType Directory -Path $LocalBin -Force | Out-Null
+$PillDest = Join-Path $LocalBin "localflow-pill.exe"
+$PillUrl = "https://github.com/jarmen423/localflow/releases/latest/download/localflow-pill-windows-x86_64.exe"
+$PillReady = $false
+try {
+    $PillTmp = "$PillDest.tmp"
+    Invoke-WebRequest -Uri $PillUrl -OutFile $PillTmp -UseBasicParsing -TimeoutSec 45
+    if ((Test-Path $PillTmp) -and ((Get-Item $PillTmp).Length -gt 200000)) {
+        Move-Item -Path $PillTmp -Destination $PillDest -Force
+        $PillReady = $true
+        Write-Ok "Installed prebuilt GPU shader pill: $PillDest"
+    } else {
+        Remove-Item $PillTmp -Force -ErrorAction SilentlyContinue
+    }
+} catch {
+    Remove-Item "$PillDest.tmp" -Force -ErrorAction SilentlyContinue
+}
+if (-not $PillReady) {
+    if ((Get-Command cargo -ErrorAction SilentlyContinue) -and (Test-Path "$InstallDir\pill\build-win.ps1")) {
+        Write-Warn "Prebuilt pill download unavailable; building locally with Cargo..."
+        try {
+            & "$InstallDir\pill\build-win.ps1" -Jobs 2
+            if (Test-Path $PillDest) {
+                $PillReady = $true
+                Write-Ok "Built GPU shader pill locally: $PillDest"
+            }
+        } catch {
+            Write-Warn "Local pill build failed: $_"
+        }
+    }
+}
+if (-not $PillReady) {
+    Write-Warn "GPU shader pill binary not installed (will fall back to basic Tkinter overlay)."
+}
+
 # --- Register LocalFlow in the Windows Start Menu with custom icon ---
 Write-Step "Registering LocalFlow desktop app in Start Menu..."
 if ($AgentExe -and (Test-Path $AgentExe)) {
@@ -181,13 +219,23 @@ if (Test-Path $ConfigPath) {
     } catch { }
 }
 if (-not $HasApiKey) {
-    Write-Step "First-run setup detected — launching the setup wizard..."
-    Write-Host "  (The wizard will save your Groq API key and validate the install.)"
-    Write-Host ""
+    $IsInteractive = $true
     try {
-        & localflow-agent --setup
+        if ([Console]::IsInputRedirected) { $IsInteractive = $false }
     } catch {
-        Write-Warn "Setup wizard failed. You can re-run it any time with: localflow-agent --setup"
+        $IsInteractive = $false
+    }
+    if ($IsInteractive) {
+        Write-Step "First-run setup detected — launching the setup wizard..."
+        Write-Host "  (The wizard will save your Groq API key and validate the install.)"
+        Write-Host ""
+        try {
+            & localflow-agent --setup
+        } catch {
+            Write-Warn "Setup wizard failed. You can re-run it any time with: localflow-agent --setup"
+        }
+    } else {
+        Write-Warn "No Groq API key found yet. Run 'localflow-agent --setup' (or launch LocalFlow from Start Menu) to enter your key."
     }
 }
 Write-Host ""
