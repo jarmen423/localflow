@@ -383,6 +383,12 @@ def _build_html() -> str:
     document.getElementById('toast').textContent = `Saved to ${res.path} — live pill updated!`;
   };
 
+  window.addEventListener('pagehide', () => {
+    if (navigator.sendBeacon) {
+      navigator.sendBeacon('/api/bye', '{}');
+    }
+  });
+
   renderStatePills();
   renderPickers();
   syncControls();
@@ -483,9 +489,45 @@ def _build_html() -> str:
 """
 
 
-def run_color_picker(open_browser: bool = True, port: int = 0) -> None:
-    """Launch ephemeral localhost HTML color customizer (Ctrl+C to exit)."""
+def run_color_picker(
+    open_browser: bool = True,
+    port: int = 0,
+    auto_close_on_tab_exit: bool = False,
+) -> None:
+    """Launch ephemeral localhost HTML color customizer (Ctrl+C to exit).
+
+    When ``auto_close_on_tab_exit`` is True (used when launched windowlessly from
+    the Start Menu or System Tray), closing the browser tab triggers a 2.5-second
+    graceful shutdown timer (cancelled if the page reloads) so the server leaves
+    0 MB RAM behind.
+    """
     html_bytes = _build_html().encode("utf-8")
+    shutdown_lock = threading.Lock()
+    shutdown_timer: list[Optional[threading.Timer]] = [None]
+    server_ref: list[Optional[ThreadingHTTPServer]] = [None]
+
+    def _cancel_shutdown() -> None:
+        with shutdown_lock:
+            if shutdown_timer[0] is not None:
+                shutdown_timer[0].cancel()
+                shutdown_timer[0] = None
+
+    def _schedule_shutdown(delay: float = 2.5) -> None:
+        if not auto_close_on_tab_exit:
+            return
+        with shutdown_lock:
+            if shutdown_timer[0] is not None:
+                shutdown_timer[0].cancel()
+
+            def _do_stop() -> None:
+                srv = server_ref[0]
+                if srv is not None:
+                    srv.shutdown()
+
+            t = threading.Timer(delay, _do_stop)
+            t.daemon = True
+            t.start()
+            shutdown_timer[0] = t
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args) -> None:
@@ -500,6 +542,7 @@ def run_color_picker(open_browser: bool = True, port: int = 0) -> None:
             self.wfile.write(body)
 
         def do_GET(self) -> None:
+            _cancel_shutdown()
             if self.path in ("/", "/index.html"):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -519,6 +562,12 @@ def run_color_picker(open_browser: bool = True, port: int = 0) -> None:
             except Exception:
                 body = {}
 
+            if self.path == "/api/bye":
+                self._send_json({"ok": True})
+                _schedule_shutdown(2.5)
+                return
+
+            _cancel_shutdown()
             if self.path == "/api/save":
                 path = save_theme(body)
                 self._send_json({"ok": True, "path": str(path)})
@@ -538,6 +587,7 @@ def run_color_picker(open_browser: bool = True, port: int = 0) -> None:
                 self.send_error(404)
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server_ref[0] = server
     actual_port = server.server_address[1]
     url = f"http://127.0.0.1:{actual_port}/"
     log_info(f"Pill color customizer running at {url} (Ctrl+C to close)")
@@ -553,4 +603,5 @@ def run_color_picker(open_browser: bool = True, port: int = 0) -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        _cancel_shutdown()
         server.server_close()

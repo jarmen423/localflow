@@ -1,0 +1,161 @@
+"""Unit tests for LocalFlow native desktop app integration, tray host, and CLI entrypoints."""
+
+from __future__ import annotations
+
+import plistlib
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import localflow_agent
+from localflow_agent.desktop_app import (
+    ASSETS_DIR,
+    autostart_entry_path,
+    ensure_icon_files,
+    install_desktop_app,
+    is_autostart_enabled,
+    is_desktop_app_installed,
+    set_autostart,
+    uninstall_desktop_app,
+    windows_start_menu_paths,
+)
+from localflow_agent.tray_icon import SingleInstanceGuard
+
+
+class TestDesktopAppIntegration(unittest.TestCase):
+    def test_bundled_icon_assets_and_copy(self) -> None:
+        self.assertTrue((ASSETS_DIR / "localflow.ico").is_file())
+        self.assertTrue((ASSETS_DIR / "localflow.png").is_file())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            copied = ensure_icon_files(dest)
+            self.assertEqual(copied["ico"], dest / "localflow.ico")
+            self.assertEqual(copied["png"], dest / "localflow.png")
+            self.assertGreater((dest / "localflow.ico").stat().st_size, 1000)
+            self.assertGreater((dest / "localflow.png").stat().st_size, 1000)
+
+    def test_linux_desktop_install_autostart_and_uninstall(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            data_dir = home / ".localflow"
+            apps_dir = home / ".local" / "share" / "applications"
+            apps_dir.mkdir(parents=True)
+            legacy = apps_dir / "localflow-agent.desktop"
+            legacy.write_text("[Desktop Entry]\nTerminal=true\n", encoding="utf-8")
+
+            res = install_desktop_app(
+                autostart=True,
+                platform_name="linux",
+                home=home,
+                data_dir=data_dir,
+                update_config=False,
+            )
+            self.assertEqual(res["platform"], "linux")
+            self.assertFalse(legacy.exists())
+            self.assertTrue(is_desktop_app_installed(platform_name="linux", home=home, data_dir=data_dir))
+            self.assertTrue(is_autostart_enabled(platform_name="linux", home=home))
+
+            main_desktop = apps_dir / "localflow.desktop"
+            content = main_desktop.read_text(encoding="utf-8")
+            self.assertIn("Terminal=false", content)
+            self.assertIn("Icon=localflow", content)
+            self.assertTrue((apps_dir / "localflow-color-picker.desktop").is_file())
+            self.assertTrue((apps_dir / "localflow-recovery.desktop").is_file())
+            self.assertTrue(
+                (home / ".local" / "share" / "icons" / "hicolor" / "256x256" / "apps" / "localflow.png").is_file()
+            )
+
+            set_autostart(False, platform_name="linux", home=home, data_dir=data_dir)
+            self.assertFalse(is_autostart_enabled(platform_name="linux", home=home))
+
+            removed = uninstall_desktop_app(platform_name="linux", home=home, update_config=False)
+            self.assertGreaterEqual(len(removed["removed"]), 4)
+            self.assertFalse(is_desktop_app_installed(platform_name="linux", home=home, data_dir=data_dir))
+
+    def test_macos_launch_agent_autostart_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            data_dir = home / ".localflow"
+            set_autostart(True, platform_name="darwin", home=home, data_dir=data_dir)
+            plist_path = autostart_entry_path(platform_name="darwin", home=home)
+            self.assertTrue(plist_path.is_file())
+            with open(plist_path, "rb") as fh:
+                parsed = plistlib.load(fh)
+            self.assertEqual(parsed["Label"], "com.localflow.agent")
+            self.assertTrue(parsed["RunAtLoad"])
+
+            set_autostart(False, platform_name="darwin", home=home, data_dir=data_dir)
+            self.assertFalse(plist_path.is_file())
+
+    def test_windows_start_menu_specs_and_legacy_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            appdata = Path(tmp) / "Roaming"
+            data_dir = Path(tmp) / ".localflow"
+            paths = windows_start_menu_paths(appdata=appdata)
+            paths["folder"].mkdir(parents=True, exist_ok=True)
+            paths["legacy_agent"].write_bytes(b"old")
+
+            captured: list[dict] = []
+
+            def fake_batch(specs: list[dict]) -> list[str]:
+                captured.extend(specs)
+                for s in specs:
+                    p = Path(s["path"])
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_bytes(b"lnk")
+                return [s["path"] for s in specs]
+
+            with patch("localflow_agent.desktop_app._run_windows_shortcut_batch", side_effect=fake_batch):
+                res = install_desktop_app(
+                    platform_name="win32",
+                    appdata=appdata,
+                    data_dir=data_dir,
+                    update_config=False,
+                )
+
+            self.assertFalse(paths["legacy_agent"].exists())
+            self.assertTrue(is_desktop_app_installed(platform_name="win32", appdata=appdata, data_dir=data_dir))
+            self.assertEqual(len(captured), 4)
+            names = [Path(s["path"]).name for s in captured]
+            self.assertEqual(
+                names,
+                [
+                    "LocalFlow.lnk",
+                    "LocalFlow Color Picker.lnk",
+                    "LocalFlow Recovery.lnk",
+                    "LocalFlow Pill Demo.lnk",
+                ],
+            )
+            self.assertTrue(captured[0]["icon"].endswith("localflow.ico,0"))
+            self.assertEqual(len(res["created"]), 4)
+
+    def test_entrypoints_and_subprocess_binding(self) -> None:
+        self.assertTrue(hasattr(localflow_agent, "subprocess"))
+        self.assertTrue(callable(getattr(localflow_agent, "desktop_main", None)))
+        self.assertTrue(callable(getattr(localflow_agent, "main", None)))
+
+    def test_single_instance_guard_blocks_duplicate(self) -> None:
+        mutex_name = f"Local\\LocalFlowTestMutex_{id(self)}"
+        first = SingleInstanceGuard(name=mutex_name)
+        second = SingleInstanceGuard(name=mutex_name)
+        try:
+            self.assertTrue(first.acquire())
+            self.assertFalse(second.acquire())
+        finally:
+            first.release()
+            second.release()
+
+        third = SingleInstanceGuard(name=mutex_name)
+        try:
+            self.assertTrue(third.acquire())
+        finally:
+            third.release()
+
+
+if __name__ == "__main__":
+    unittest.main()

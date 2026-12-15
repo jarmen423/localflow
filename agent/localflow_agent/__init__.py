@@ -62,6 +62,7 @@ import os
 import sys
 import argparse
 import json
+import subprocess
 import webbrowser
 import time
 import threading
@@ -73,6 +74,7 @@ import pyperclip
 # Internal submodule imports
 from .config import (
     CONFIG,
+    CONFIG_DIR,
     CLIENT_VERSION,
     _ensure_api_key,
     _load_config_file,
@@ -87,9 +89,24 @@ from .config import (
 )
 from .recording import AudioRecorder, PasteHandler
 from .recording_overlay import RecordingOverlay
-from .pill_client import PillOverlay, find_pill_binary
+from .pill_client import PillOverlay, find_pill_binary, notify_running_pill
 from .tts_player import TtsPlayer
 from .pill_customizer import run_color_picker
+from .desktop_app import (
+    ensure_desktop_app_installed,
+    find_gui_launcher,
+    install_desktop_app,
+    is_autostart_enabled,
+    is_desktop_app_installed,
+    set_autostart,
+    uninstall_desktop_app,
+)
+from .tray_icon import (
+    SingleInstanceGuard,
+    WindowsTrayIcon,
+    request_graceful_tray_shutdown,
+    set_windows_app_user_model_id,
+)
 from .api import process_audio_bytes, _format_text
 from .hotkeys import setup_hotkey_listener
 from .recovery import (
@@ -653,6 +670,38 @@ class LocalFlowAgent:
             log_info("Transcript history: disabled")
         log_info("=" * 60)
 
+        set_windows_app_user_model_id()
+
+        instance_guard = SingleInstanceGuard()
+        if not instance_guard.acquire():
+            log_info("LocalFlow is already running (check your system tray).")
+            notify_running_pill({"cmd": "state", "state": "done", "duration_ms": 700})
+            return
+
+        pid_file = CONFIG_DIR / "agent.pid"
+        try:
+            CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            pid_file.write_text(str(os.getpid()), encoding="utf-8")
+        except OSError:
+            pass
+
+        tray: Optional[WindowsTrayIcon] = None
+        if sys.platform == "win32":
+            def _request_quit() -> None:
+                log_info("Quit requested from system tray.")
+                self.running = False
+
+            tray = WindowsTrayIcon(
+                on_quit=_request_quit,
+                on_pause_tts=self.tts_player.toggle_pause,
+                on_stop_tts=self.tts_player.stop,
+                on_open_recovery=lambda: _open_recovery_console(self, open_browser=True),
+                hotkey_label=_pretty_hotkey(self.hotkey),
+                tts_hotkey_label=_pretty_hotkey(self.tts_hotkey),
+            )
+            if tray.start():
+                log_info("System tray icon active (click tray icon for color picker, autostart & quit)")
+
         listener = self._setup_hotkey_listener()
         log_info(f"Listening for hotkey: {self.hotkey}")
         log_info(f"Translation toggle: {self.translate_hotkey} (currently {'ON' if self.translate_mode_active else 'OFF'})")
@@ -666,10 +715,18 @@ class LocalFlowAgent:
             log_info("\nShutting down...")
         finally:
             self.running = False
+            if tray is not None:
+                tray.stop()
             listener.stop()
             self.tts_player.stop(hide_pill=False)
             if hasattr(self.overlay, "stop"):
                 self.overlay.stop()
+            try:
+                if pid_file.is_file() and pid_file.read_text(encoding="utf-8").strip() == str(os.getpid()):
+                    pid_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+            instance_guard.release()
             log_info("Agent stopped")
 
 
@@ -865,25 +922,160 @@ def _print_replay_result(result: dict) -> None:
 # ============================================
 
 
+def _open_recovery_console(agent: LocalFlowAgent, open_browser: bool = True) -> Path:
+    """Generate the local Recovery & History Console HTML and optionally open it."""
+    failed_entries = _enumerate_failed_recordings(agent.failed_recordings_dir)
+    history_entries = _enumerate_history(agent.history_dir)
+    html_path = generate_recovery_console(
+        failed_entries,
+        history_entries,
+        failed_dir=agent.failed_recordings_dir,
+        history_dir=agent.history_dir,
+        failed_retention_hours=agent.failed_recordings_retention_hours,
+        history_retention_hours=agent.history_retention_hours,
+    )
+    print(f"Recovery console written to: {html_path}")
+    print(
+        f"  Failed: {len(failed_entries)} (retry re-runs the API)  |  "
+        f"Successful: {len(history_entries)} (copy saved text, no API call)"
+    )
+    if open_browser:
+        _open_in_browser(html_path)
+    return html_path
+
+
+def _redirect_gui_streams() -> None:
+    """Redirect stdout/stderr to ~/.localflow/agent.log when launched windowlessly."""
+    # Under a Windows GUI-subsystem launcher (`localflow.exe` / `pythonw.exe`),
+    # stdout/stderr are either None or an invalid/non-TTY handle. Always attach
+    # them to ~/.localflow/agent.log so diagnostics and errors are preserved.
+    needs_redirect = (
+        sys.stdout is None
+        or sys.stderr is None
+        or (sys.platform == "win32" and not getattr(sys.stdout, "isatty", lambda: False)())
+    )
+    if not needs_redirect:
+        return
+    try:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        log_fh = open(CONFIG_DIR / "agent.log", "a", encoding="utf-8", buffering=1)
+        sys.stdout = log_fh
+        sys.stderr = log_fh
+    except OSError:
+        devnull = open(os.devnull, "w", encoding="utf-8")
+        if sys.stdout is None:
+            sys.stdout = devnull
+        if sys.stderr is None:
+            sys.stderr = devnull
+
+
+def _ancestor_pids() -> set[int]:
+    """Return this process's PID plus all ancestor PIDs (including uv shims)."""
+    pids = {os.getpid(), os.getppid()}
+    try:
+        import psutil  # installed on Windows via pycaw
+
+        for parent in psutil.Process(os.getpid()).parents():
+            pids.add(parent.pid)
+    except Exception:
+        pass
+    return pids
+
+
 def _stop_background_agent() -> None:
-    """Kill any running background LocalFlow agent process."""
-    import subprocess
+    """Stop any running background LocalFlow desktop/CLI agent and pill process."""
+    exclude_pids = _ancestor_pids()
+    stopped_any = False
+    pid_file = CONFIG_DIR / "agent.pid"
+
+    # First try graceful shutdown via the Windows tray host so the tray icon
+    # is cleanly removed via NIM_DELETE (no lingering ghost icon in the taskbar).
+    graceful_clean = False
+    if sys.platform == "win32" and request_graceful_tray_shutdown():
+        stopped_any = True
+        deadline = time.monotonic() + 2.5
+        while time.monotonic() < deadline:
+            probe = SingleInstanceGuard()
+            if probe.acquire():
+                probe.release()
+                graceful_clean = True
+                break
+            time.sleep(0.1)
+
+    # Ask any remaining GPU pill to exit cleanly.
+    notify_running_pill({"cmd": "quit"})
+
+    if not graceful_clean and pid_file.is_file():
+        try:
+            saved_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            if saved_pid and saved_pid not in exclude_pids:
+                if sys.platform == "win32":
+                    res = subprocess.run(
+                        ["taskkill", "/PID", str(saved_pid), "/T", "/F"],
+                        capture_output=True,
+                        text=True,
+                        creationflags=subprocess.CREATE_NO_WINDOW,
+                    )
+                    if res.returncode == 0:
+                        stopped_any = True
+                else:
+                    import signal
+                    os.kill(saved_pid, signal.SIGTERM)
+                    stopped_any = True
+        except Exception:
+            pass
+        finally:
+            pid_file.unlink(missing_ok=True)
+
     try:
         if sys.platform == "win32":
-            result = subprocess.run(
-                ["taskkill", "/IM", "localflow-agent.exe", "/F"],
-                capture_output=True, text=True,
+            target_names = (
+                {"localflow-pill.exe"}
+                if graceful_clean
+                else {"localflow.exe", "localflow-agent.exe", "localflow-pill.exe"}
             )
+            used_psutil = False
+            try:
+                import psutil
+
+                used_psutil = True
+                for proc in psutil.process_iter(["pid", "name"]):
+                    pid = proc.info.get("pid")
+                    name = (proc.info.get("name") or "").lower()
+                    if pid in exclude_pids or name not in target_names:
+                        continue
+                    try:
+                        proc.kill()
+                        stopped_any = True
+                    except Exception:
+                        pass
+            except ImportError:
+                pass
+
+            if not used_psutil:
+                fi_args: list[str] = []
+                for pid in sorted(exclude_pids):
+                    fi_args.extend(["/FI", f"PID ne {pid}"])
+                for image in sorted(target_names):
+                    res = subprocess.run(
+                        ["taskkill", *fi_args, "/IM", image, "/F"],
+                        capture_output=True,
+                        text=True,
+                        creationflags=subprocess.CREATE_NO_WINDOW,
+                    )
+                    if res.returncode == 0 and "SUCCESS" in (res.stdout or ""):
+                        stopped_any = True
         else:
-            result = subprocess.run(
-                ["pkill", "-f", "localflow-agent"],
-                capture_output=True, text=True,
-            )
-        if result.returncode == 0:
-            print("LocalFlow agent stopped.")
-        else:
-            print("No running LocalFlow agent found.")
+            for pattern in ("localflow-agent", "localflow-pill"):
+                res = subprocess.run(["pkill", "-f", pattern], capture_output=True, text=True)
+                if res.returncode == 0:
+                    stopped_any = True
     except FileNotFoundError:
+        pass
+
+    if stopped_any:
+        print("LocalFlow agent stopped.")
+    else:
         print("No running LocalFlow agent found.")
 
 
@@ -908,7 +1100,12 @@ def _print_diagnostics() -> None:
     print("=" * 50)
     print(f"  Python:        {sys.version.split()[0]} ({sys.executable})")
     print(f"  Platform:      {platform.platform()}")
+    gui_exe, _ = find_gui_launcher()
     print(f"  localflow-agent: {shutil.which('localflow-agent') or 'NOT FOUND in PATH'}")
+    print(f"  localflow (GUI): {gui_exe}")
+    print(f"  localflow-pill:  {find_pill_binary() or 'NOT BUILT (fallback Tk overlay)'}")
+    print(f"  Desktop app:   {'INSTALLED (Start Menu / launcher)' if is_desktop_app_installed() else 'not installed (run --install-app)'}")
+    print(f"  Autostart:     {'ENABLED' if is_autostart_enabled() else 'off (enable via tray or --autostart on)'}")
     print(f"  Config file:   {os.path.expanduser('~/.localflow/config.json')}")
     print(f"  Log file:      {os.path.expanduser('~/.localflow/agent.log')}")
     print(f"  Failed dir:    {os.path.expanduser('~/.localflow/failed-recordings')}")
@@ -968,15 +1165,19 @@ def _print_diagnostics() -> None:
     # Background process check (Windows)
     if sys.platform == "win32":
         try:
-            result = subprocess.run(
-                ["tasklist", "/FI", "IMAGENAME eq localflow-agent.exe"],
-                capture_output=True, text=True,
-            )
-            if "localflow-agent.exe" in result.stdout:
-                print("Background agent: RUNNING")
+            running_lines = []
+            for img in ("localflow.exe", "localflow-agent.exe", "localflow-pill.exe"):
+                result = subprocess.run(
+                    ["tasklist", "/FI", f"IMAGENAME eq {img}"],
+                    capture_output=True, text=True,
+                )
                 for line in result.stdout.splitlines():
-                    if "localflow-agent.exe" in line:
-                        print(f"  {line.strip()}")
+                    if img.lower() in line.lower():
+                        running_lines.append(line.strip())
+            if running_lines:
+                print("Background agent: RUNNING")
+                for line in running_lines:
+                    print(f"  {line}")
             else:
                 print("Background agent: NOT RUNNING")
         except Exception as e:
@@ -1010,6 +1211,8 @@ def _print_background_banner(agent: "LocalFlowAgent") -> None:
         ("format_hotkey", "Format mode (outlines, lists)"),
         ("translate_hotkey", "Translation toggle"),
         ("toggle_hotkey", "Toggle dictation mode"),
+        ("tts_hotkey", "Read highlighted text aloud (TTS)"),
+        ("tts_pause_hotkey", "Pause / resume speech"),
     ]
     for attr, label in hotkey_info:
         hk = getattr(agent, attr, None)
@@ -1025,6 +1228,9 @@ def _print_background_banner(agent: "LocalFlowAgent") -> None:
             print(f"    {_pretty_hotkey(agent_hk):<16} Voice agent (not installed)")
 
     print()
+    if sys.platform == "win32":
+        print("  Look for the LocalFlow icon in your Windows System Tray (or Start Menu).")
+        print()
     print(f"  To change hotkeys, edit:")
     print(f"    {config_path}")
     print()
@@ -1034,7 +1240,8 @@ def _print_background_banner(agent: "LocalFlowAgent") -> None:
         print("  Install: pip install localflow-agent[agent]")
         print()
 
-    print("  To stop:        localflow-agent --stop")
+    print("  Color picker:   localflow-agent --color-picker")
+    print("  To stop:        localflow-agent --stop  (or Quit from system tray)")
     print("  For debugging:  localflow-agent --foreground")
     print()
 
@@ -1064,12 +1271,25 @@ def _launch_in_background() -> None:
     extra_args = [a for a in sys.argv[1:] if a not in ("--stop",)]
 
     if sys.platform == "win32":
-        # Match whispr-flow.ps1: a single Start-Process that launches the
-        # python agent in a hidden window. Hidden is fine here because
-        # the *python* process still runs in a real interactive desktop
-        # session (it's only the parent powershell that's hidden). The
-        # previous double-wrap with inner/outer powershell + log redirect
-        # made this fragile and caused silent failures.
+        # Prefer the windowless GUI launcher (`localflow.exe` or `pythonw.exe`)
+        # directly — instant startup, zero PowerShell overhead, zero console flash.
+        gui_exe, prefix_args = find_gui_launcher()
+        if gui_exe.lower().endswith(("localflow.exe", "pythonw.exe")):
+            cmd = [gui_exe, *prefix_args, *extra_args]
+            subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
+                creationflags=(
+                    subprocess.CREATE_NO_WINDOW
+                    | subprocess.DETACHED_PROCESS
+                    | subprocess.CREATE_NEW_PROCESS_GROUP
+                ),
+            )
+            return
+
+        # Fallback if neither localflow.exe nor pythonw.exe was found.
         child_cmd_str = "localflow-agent --foreground"
         if extra_args:
             child_cmd_str += " " + " ".join(extra_args)
@@ -1183,8 +1403,6 @@ def main() -> None:
         $ localflow-agent
         # Agent starts and runs until interrupted
     """
-    check_dependencies()
-
     parser = argparse.ArgumentParser(description="LocalFlow desktop agent")
     parser.add_argument(
         "--format-selection",
@@ -1294,10 +1512,68 @@ def main() -> None:
         action="store_true",
         help="Launch the native GPU shader pill in demo mode cycling through states (hover during TTS to test the timeline scrubber).",
     )
+    parser.add_argument(
+        "--desktop",
+        action="store_true",
+        help="Run directly as a windowless desktop app with system tray (used by the Start Menu / `localflow` GUI launcher).",
+    )
+    parser.add_argument(
+        "--install-app",
+        action="store_true",
+        help="Install OS-native Start Menu / desktop launcher shortcuts and app icon, then exit.",
+    )
+    parser.add_argument(
+        "--uninstall-app",
+        action="store_true",
+        help="Remove Start Menu / desktop launcher shortcuts and autostart registration, then exit.",
+    )
+    parser.add_argument(
+        "--autostart",
+        choices=["on", "off"],
+        help="Enable or disable automatic LocalFlow launch when you sign in.",
+    )
+    parser.add_argument(
+        "--no-install-app",
+        action="store_true",
+        help="Skip automatic first-run Start Menu / desktop shortcut registration.",
+    )
     args = parser.parse_args()
 
+    if args.install_app:
+        res = install_desktop_app(
+            autostart=(True if args.autostart == "on" else False if args.autostart == "off" else None)
+        )
+        print(f"LocalFlow desktop app installed ({res['platform']}):")
+        for item in res.get("created") or []:
+            print(f"  + {item}")
+        if res.get("icon"):
+            print(f"  icon: {res['icon']}")
+        if res.get("autostart"):
+            state_lbl = "enabled" if res["autostart"].get("enabled") else "disabled"
+            print(f"  autostart: {state_lbl} ({res['autostart'].get('path')})")
+        sys.exit(0)
+
+    if args.uninstall_app:
+        res = uninstall_desktop_app()
+        if res.get("removed"):
+            print("Removed LocalFlow desktop integration:")
+            for item in res["removed"]:
+                print(f"  - {item}")
+        else:
+            print("No LocalFlow desktop shortcuts found.")
+        sys.exit(0)
+
+    if args.autostart is not None:
+        enabled = args.autostart == "on"
+        res = set_autostart(enabled)
+        print(f"Start on login {'enabled' if enabled else 'disabled'}: {res['path']}")
+        sys.exit(0)
+
     if args.color_picker:
-        run_color_picker(open_browser=not args.no_open)
+        run_color_picker(
+            open_browser=not args.no_open,
+            auto_close_on_tab_exit=bool(args.desktop or sys.stdin is None),
+        )
         sys.exit(0)
 
     if args.pill_demo:
@@ -1305,7 +1581,10 @@ def main() -> None:
         if not pill_bin:
             print("localflow-pill binary not found. Build it with: cd pill && cargo build --release")
             sys.exit(1)
-        subprocess.run([str(pill_bin), "--demo"], check=False)
+        run_kwargs: dict = {"check": False}
+        if sys.platform == "win32" and (args.desktop or sys.stdin is None):
+            run_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        subprocess.run([str(pill_bin), "--demo"], **run_kwargs)
         sys.exit(0)
 
     if args.stop:
@@ -1316,7 +1595,11 @@ def main() -> None:
         _print_diagnostics()
         sys.exit(0)
 
+    check_dependencies()
+
     if args.setup:
+        if not args.no_install_app:
+            ensure_desktop_app_installed()
         _run_setup_wizard()
         sys.exit(0)
 
@@ -1327,23 +1610,7 @@ def main() -> None:
     agent = LocalFlowAgent()
 
     if args.recover:
-        failed_entries = _enumerate_failed_recordings(agent.failed_recordings_dir)
-        history_entries = _enumerate_history(agent.history_dir)
-        html_path = generate_recovery_console(
-            failed_entries,
-            history_entries,
-            failed_dir=agent.failed_recordings_dir,
-            history_dir=agent.history_dir,
-            failed_retention_hours=agent.failed_recordings_retention_hours,
-            history_retention_hours=agent.history_retention_hours,
-        )
-        print(f"Recovery console written to: {html_path}")
-        print(
-            f"  Failed: {len(failed_entries)} (retry re-runs the API)  |  "
-            f"Successful: {len(history_entries)} (copy saved text, no API call)"
-        )
-        if not args.no_open:
-            _open_in_browser(html_path)
+        _open_recovery_console(agent, open_browser=not args.no_open)
         sys.exit(0)
 
     if args.list_failed_recordings:
@@ -1405,12 +1672,40 @@ def main() -> None:
     if args.ghost:
         agent.ghost_mode = True
 
-    if not args.foreground:
-        _print_background_banner(agent)
-        _launch_in_background()
-        sys.exit(0)
+    if not args.no_install_app:
+        ensure_desktop_app_installed()
 
-    agent.run()
+    if args.desktop or args.foreground:
+        agent.run()
+        return
+
+    # Check if another instance is already active before spawning a detached child.
+    probe = SingleInstanceGuard()
+    if not probe.acquire():
+        print("LocalFlow is already running (check your system tray). Run `localflow-agent --stop` to stop it.")
+        notify_running_pill({"cmd": "state", "state": "done", "duration_ms": 700})
+        sys.exit(0)
+    probe.release()
+
+    _print_background_banner(agent)
+    _launch_in_background()
+    sys.exit(0)
+
+
+def desktop_main() -> None:
+    """GUI-script entry point for the windowless ``localflow`` desktop app.
+
+    Referenced by ``pyproject.toml`` under ``[project.gui-scripts]`` as
+    ``localflow = "localflow_agent:desktop_main"``. On Windows, Python packaging
+    tools emit a native GUI-subsystem ``localflow.exe`` (no console window flash).
+    """
+    _redirect_gui_streams()
+    set_windows_app_user_model_id()
+    argv = list(sys.argv[1:])
+    if "--desktop" not in argv:
+        argv.insert(0, "--desktop")
+    sys.argv = [sys.argv[0] if sys.argv else "localflow"] + argv
+    main()
 
 
 def recover_main() -> None:

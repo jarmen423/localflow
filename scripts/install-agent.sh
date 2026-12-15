@@ -95,8 +95,8 @@ ok "Agent files ready at $INSTALL_DIR"
 step "Installing agent via uv (this may take a minute on first run)..."
 uv tool install --editable --force .
 ok "Agent installed"
-ok "Console command: localflow-agent"
-ok "Console command: localflow-recover"
+ok "Desktop app command: localflow"
+ok "Console commands:    localflow-agent, localflow-recover"
 
 # Persist ~/.local/bin on PATH for future shells if missing.
 if [[ ":$PATH:" != *":$HOME/.local/bin:"* ]]; then
@@ -111,32 +111,12 @@ if [[ ":$PATH:" != *":$HOME/.local/bin:"* ]]; then
     warn "Added $HOME/.local/bin to your PATH. Run 'source ~/.bashrc' or 'source ~/.zshrc'."
 fi
 
-# --- Create .desktop entry (Linux only) ---
-if [ "$OS" = "linux" ]; then
-    step "Creating desktop entries..."
-    DESKTOP_DIR="$HOME/.local/share/applications"
-    mkdir -p "$DESKTOP_DIR"
-    AGENT_BIN="$HOME/.local/bin/localflow-agent"
-    RECOVER_BIN="$HOME/.local/bin/localflow-recover"
-    cat > "$DESKTOP_DIR/localflow-agent.desktop" << EOF
-[Desktop Entry]
-Name=LocalFlow Agent
-Comment=LocalFlow Desktop Dictation Agent
-Exec=$AGENT_BIN
-Type=Application
-Terminal=true
-Categories=Audio;Utility;
-EOF
-    cat > "$DESKTOP_DIR/localflow-recover.desktop" << EOF
-[Desktop Entry]
-Name=LocalFlow Recovery
-Comment=LocalFlow Failed Recording Recovery Console
-Exec=$RECOVER_BIN
-Type=Application
-Terminal=true
-Categories=Audio;Utility;
-EOF
-    ok "Desktop entries created"
+# --- Register desktop app entries & app icon ---
+step "Registering LocalFlow desktop application..."
+if "$HOME/.local/bin/localflow-agent" --install-app 2>/dev/null || localflow-agent --install-app; then
+    ok "Desktop app integration registered"
+else
+    warn "Could not register desktop entries automatically. Run: localflow-agent --install-app"
 fi
 
 # --- Anonymous install ping (no PII, fails silently) ---
@@ -148,10 +128,11 @@ echo "============================================"
 echo -e "${GREEN}  Installation Complete!${NC}"
 echo "============================================"
 echo ""
-echo "Start the agent:"
-echo -e "  ${CYAN}localflow-agent${NC}       (after updating PATH)"
+echo "Start LocalFlow:"
+echo -e "  ${CYAN}localflow${NC}             (or launch 'LocalFlow' from your app menu)"
+echo "  Enable start at login: localflow-agent --autostart on"
 echo ""
-echo "Hotkeys (hold to record, release to paste):"
+echo "Dictation hotkeys (hold to record, release to paste):"
 echo "  Alt+L  - Raw dictation"
 echo "  Alt+M  - AI formatting (outlines, lists)"
 echo "  Alt+T  - Translate mode (speak any language -> English)"
@@ -159,6 +140,13 @@ echo "  Alt+A  - Voice agent (ask a question, web-search grounded answer)"
 echo "  Alt+.  - Toggle dictation (press once to start, again to stop)"
 echo "  Alt+J  - Format selected text"
 echo "  Alt+N  - Cleanup selected text"
+echo ""
+echo "Highlight-to-Speech (TTS) & Pill:"
+echo "  Alt+R       - Read highlighted text aloud"
+echo "  Alt+P       - Pause / resume speech"
+echo "  Alt+[ / ]   - Seek back / forward 1 second"
+echo "  Alt+X       - Stop / skip speech"
+echo -e "  ${CYAN}Customize pill colors: localflow-agent --color-picker${NC}"
 echo ""
 echo "Failed transcription recovery:"
 echo -e "  ${CYAN}Open the Recovery Console:  localflow-recover${NC}"

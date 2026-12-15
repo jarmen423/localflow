@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "localflow-agent"
 version = "1.0.1"
-description = "LocalFlow desktop agent — system-wide dictation via global hotkeys."
+description = "LocalFlow desktop app — system-wide dictation, highlight-to-speech, and GPU shader pill."
 readme = "agent/README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -69,6 +69,9 @@ wake = [
 localflow-agent = "localflow_agent:main"
 localflow-recover = "localflow_agent:recover_main"
 
+[project.gui-scripts]
+localflow = "localflow_agent:desktop_main"
+
 [project.urls]
 Homepage = "https://dictate.agentmemorylabs.com"
 Repository = "https://github.com/jarmen423/localflow"
@@ -79,6 +82,7 @@ packages = ["agent/localflow_agent"]
 [tool.hatch.build.targets.sdist]
 include = [
     "agent/localflow_agent",
+    "agent/localflow_agent/assets",
     "agent/README.md",
     "agent/requirements.txt",
     "agent/version.txt",

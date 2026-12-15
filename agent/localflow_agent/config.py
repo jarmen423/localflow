@@ -299,13 +299,42 @@ def _ensure_api_key() -> str:
     if key:
         return key
 
+    # When launched windowlessly (e.g., from Start Menu via localflow.exe),
+    # sys.stdin is None / not a TTY. Prompt with a minimal native dialog instead
+    # of crashing inside input().
+    if sys.stdin is None or not getattr(sys.stdin, "isatty", lambda: False)():
+        try:
+            import tkinter as tk
+            from tkinter import simpledialog
+
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            entered = simpledialog.askstring(
+                "LocalFlow Setup",
+                "Enter your Groq API key (free at console.groq.com/keys):",
+                show="*",
+                parent=root,
+            )
+            root.destroy()
+            key = (entered or "").strip()
+            if not key:
+                sys.exit(1)
+            cfg["api_key"] = key
+            _save_config_file(cfg)
+            log_info(f"API key saved to {CONFIG_FILE}")
+            return key
+        except Exception:
+            log_warning("No Groq API key configured. Run `localflow-agent --setup` in a terminal.")
+            sys.exit(1)
+
     print("\n" + "=" * 60)
     print("LocalFlow requires a Groq API key for cloud transcription.")
     print("Get your free API key at: https://console.groq.com/keys")
     print("=" * 60 + "\n")
     try:
         key = input("Enter your Groq API key: ").strip()
-    except (EOFError, KeyboardInterrupt):
+    except (EOFError, KeyboardInterrupt, RuntimeError):
         print("\n")
         sys.exit(1)
 
