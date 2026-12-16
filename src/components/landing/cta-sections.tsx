@@ -1,341 +1,277 @@
 "use client";
 
+import { useState, useEffect } from "react";
 import Link from "next/link";
-import { motion } from "framer-motion";
-import {
-  Sparkles,
-  Download,
-  ArrowRight,
-  CheckCircle2,
-} from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { fadeInUp, staggerContainer } from "@/lib/animations";
+import { ArrowRight, ArrowUpRight, Check, Copy, Terminal } from "lucide-react";
 
-function FreeVsAccount() {
-  const freeFeatures = [
-    "Full desktop dictation agent",
-    "All 7 global hotkeys (Alt+L, Alt+M, Alt+A, Alt+., etc.)",
-    "AI formatting & translation",
-    "Selected-text reformatting",
-    "Local processing mode (offline)",
-    "Unlimited usage, no throttling",
-  ];
+type Platform = "windows" | "macos" | "linux";
 
-  const accountFeatures = [
-    "Web dashboard with full transcript history",
-    "Cloud sync across multiple devices",
-    "Custom AI formatting presets",
-    "Usage analytics & word count stats",
-    "Priority transcription speed",
-    "Export history (Markdown, PDF, TXT)",
-  ];
+const INSTALLERS: Record<
+  Platform,
+  { label: string; shell: string; command: string; launchHint: string }
+> = {
+  windows: {
+    label: "Windows",
+    shell: "PowerShell",
+    command: "irm https://dictate.agentmemorylabs.com/api/download?platform=windows | iex",
+    launchHint: "Installs Start Menu shortcuts + prebuilt localflow-pill.exe (DX12 / Vulkan).",
+  },
+  macos: {
+    label: "macOS",
+    shell: "Terminal",
+    command: "curl -fsSL https://dictate.agentmemorylabs.com/api/download?platform=macos | bash",
+    launchHint: "Installs LaunchAgent + prebuilt Apple Silicon localflow-pill (Metal).",
+  },
+  linux: {
+    label: "Linux",
+    shell: "Bash",
+    command: "curl -fsSL https://dictate.agentmemorylabs.com/api/download?platform=linux | bash",
+    launchHint: "Installs .desktop app entries, 256px icon + prebuilt localflow-pill (Vulkan / Wayland / X11).",
+  },
+};
 
-  return (
-    <section className="py-24 md:py-32 bg-muted/20">
-      <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <motion.div
-          className="text-center max-w-2xl mx-auto mb-16"
-          initial="hidden"
-          whileInView="visible"
-          viewport={{ once: true }}
-          variants={staggerContainer}
-        >
-          <motion.h2 variants={fadeInUp} className="text-3xl md:text-4xl font-bold mb-4">
-            Generous free tier.{" "}
-            <span className="gradient-text">Upgrade when you&apos;re ready.</span>
-          </motion.h2>
-          <motion.p variants={fadeInUp} className="text-muted-foreground text-lg">
-            Everything you need to start dictating is free. Create an account to unlock cloud features.
-          </motion.p>
-        </motion.div>
+const LOCAL_FEATURES = [
+  "Full native desktop app + system tray (Windows / macOS / Linux)",
+  "Prebuilt Rust wgpu Liquid Glass pill (~15 MB RAM)",
+  "All 9 global hotkeys including Alt+. toggle & Alt+R Read Aloud",
+  "Auto-mute system audio while recording + Recovery Console",
+  "Live localhost ribbon color customizer (--color-picker)",
+  "BYOK Groq/Cerebras cloud, LAN server, or 100% offline local mode",
+];
 
-        <motion.div
-          className="grid md:grid-cols-2 gap-8 max-w-4xl mx-auto"
-          initial="hidden"
-          whileInView="visible"
-          viewport={{ once: true, margin: "-50px" }}
-          variants={staggerContainer}
-        >
-          <motion.div
-            variants={fadeInUp}
-            className="p-8 rounded-2xl border border-border bg-card/50"
-          >
-            <div className="flex items-center gap-3 mb-6">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-green-500/10">
-                <Download className="h-5 w-5 text-green-500" />
-              </div>
-              <div>
-                <h3 className="text-lg font-semibold">Free — No Account</h3>
-                <p className="text-xs text-muted-foreground">Install and dictate immediately</p>
-              </div>
-            </div>
-            <ul className="space-y-3">
-              {freeFeatures.map((f) => (
-                <li key={f} className="flex items-start gap-2.5 text-sm">
-                  <CheckCircle2 className="h-4 w-4 text-green-500 shrink-0 mt-0.5" />
-                  <span className="text-muted-foreground">{f}</span>
-                </li>
-              ))}
-            </ul>
-          </motion.div>
+const ACCOUNT_FEATURES = [
+  "Web dictation dashboard at dictate.agentmemorylabs.com/dashboard",
+  "Cross-device cloud transcript history",
+  "Custom AI refinement & formatting presets",
+  "Word count & dictation usage stats",
+  "Export transcripts (Markdown, TXT)",
+  "Still 100% free — no credit card required",
+];
 
-          <motion.div
-            variants={fadeInUp}
-            className="p-8 rounded-2xl border border-primary/20 bg-primary/5 relative"
-          >
-            <div className="absolute -top-3 left-1/2 -translate-x-1/2">
-              <span className="inline-flex items-center rounded-full bg-primary px-3 py-1 text-xs font-medium text-primary-foreground">
-                Free Account
-              </span>
-            </div>
-            <div className="flex items-center gap-3 mb-6">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10">
-                <Sparkles className="h-5 w-5 text-primary" />
-              </div>
-              <div>
-                <h3 className="text-lg font-semibold">With Free Account</h3>
-                <p className="text-xs text-muted-foreground">Cloud features & sync</p>
-              </div>
-            </div>
-            <ul className="space-y-3">
-              {accountFeatures.map((f) => (
-                <li key={f} className="flex items-start gap-2.5 text-sm">
-                  <CheckCircle2 className="h-4 w-4 text-primary shrink-0 mt-0.5" />
-                  <span className="text-muted-foreground">{f}</span>
-                </li>
-              ))}
-            </ul>
-            <div className="mt-6 pt-6 border-t border-border">
-              <Link href="/signup">
-                <Button className="w-full gap-2">
-                  Create Free Account
-                  <ArrowRight className="h-4 w-4" />
-                </Button>
-              </Link>
-              <p className="text-xs text-muted-foreground text-center mt-2">
-                Still 100% free. No credit card.
-              </p>
-            </div>
-          </motion.div>
-        </motion.div>
-      </div>
-    </section>
-  );
-}
+export default function CTASections({
+  user,
+}: {
+  user: { name: string | null; email: string } | null;
+}) {
+  const [platform, setPlatform] = useState<Platform>("windows");
+  const [copied, setCopied] = useState(false);
 
-function AgentMemoryLabsBridge() {
-  return (
-    <section className="py-24 md:py-32 border-y border-border/50">
-      <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <motion.div
-          className="grid lg:grid-cols-2 gap-12 items-center"
-          initial="hidden"
-          whileInView="visible"
-          viewport={{ once: true }}
-          variants={staggerContainer}
-        >
-          <div>
-            <motion.div variants={fadeInUp} className="mb-4">
-              <span className="inline-flex items-center gap-2 rounded-full bg-primary/10 border border-primary/20 px-4 py-1.5 text-sm font-medium text-primary">
-                From the makers of LocalFlow
-              </span>
-            </motion.div>
-            <motion.h2 variants={fadeInUp} className="text-3xl md:text-4xl font-bold mb-4">
-              Building AI agents that{" "}
-              <span className="gradient-text">never forget</span>
-            </motion.h2>
-            <motion.p variants={fadeInUp} className="text-muted-foreground text-lg mb-6 leading-relaxed">
-              Agent Memory Labs gives your AI agents persistent memory, knowledge graphs, and
-              long-term context — so every conversation builds on the last.
-            </motion.p>
-            <motion.ul variants={fadeInUp} className="space-y-3 mb-8">
-              {[
-                "Vector memory stores for every agent",
-                "Knowledge graphs that connect concepts",
-                "Long-term context across sessions",
-                "Hosted infrastructure, zero setup",
-              ].map((item) => (
-                <li key={item} className="flex items-start gap-2.5 text-sm text-muted-foreground">
-                  <CheckCircle2 className="h-4 w-4 text-primary shrink-0 mt-0.5" />
-                  {item}
-                </li>
-              ))}
-            </motion.ul>
-            <motion.div variants={fadeInUp} className="flex flex-col sm:flex-row gap-4">
-              <a href="https://agentmemorylabs.com" target="_blank" rel="noopener noreferrer">
-                <Button size="lg" className="gap-2">
-                  Visit Agent Memory Labs
-                  <ArrowRight className="h-4 w-4" />
-                </Button>
-              </a>
-              <a href="https://github.com/jarmen423/agent-memory-hosted" target="_blank" rel="noopener noreferrer">
-                <Button size="lg" variant="outline">
-                  View on GitHub
-                </Button>
-              </a>
-            </motion.div>
-          </div>
+  useEffect(() => {
+    const ua = navigator.userAgent.toLowerCase();
+    if (ua.includes("win")) setPlatform("windows");
+    else if (ua.includes("mac")) setPlatform("macos");
+    else setPlatform("linux");
+  }, []);
 
-          <motion.div variants={fadeInUp} className="relative">
-            <div className="absolute inset-0 bg-primary/5 rounded-3xl blur-2xl" />
-            <div className="relative rounded-2xl border border-border bg-card p-8 shadow-xl">
-              <div className="flex items-center gap-3 mb-6">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10">
-                  <Sparkles className="h-5 w-5 text-primary" />
-                </div>
-                <div>
-                  <h3 className="font-semibold">Agent Memory Labs</h3>
-                  <p className="text-xs text-muted-foreground">agentmemorylabs.com</p>
-                </div>
-              </div>
-              <div className="space-y-4">
-                <div className="p-4 rounded-xl bg-muted/50 border border-border">
-                  <p className="text-sm text-muted-foreground mb-2">User asks:</p>
-                  <p className="text-sm">&ldquo;What did we decide about the pricing model last week?&rdquo;</p>
-                </div>
-                <div className="flex justify-center">
-                  <div className="h-8 w-px bg-border" />
-                </div>
-                <div className="p-4 rounded-xl bg-primary/5 border border-primary/20">
-                  <p className="text-sm text-muted-foreground mb-2">Agent recalls from memory:</p>
-                  <p className="text-sm">
-                    &ldquo;You chose a freemium model with $0 entry and $29/mo Pro tier. You wanted to keep the free tier generous to drive top-of-funnel leads.&rdquo;
-                  </p>
-                </div>
-              </div>
-            </div>
-          </motion.div>
-        </motion.div>
-      </div>
-    </section>
-  );
-}
+  const current = INSTALLERS[platform];
 
-function DownloadSection({ user }: { user: { name: string | null; email: string } | null }) {
-  return (
-    <section id="download" className="py-24 md:py-32 bg-muted/20">
-      <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <motion.div
-          className="max-w-3xl mx-auto text-center"
-          initial="hidden"
-          whileInView="visible"
-          viewport={{ once: true }}
-          variants={staggerContainer}
-        >
-          <motion.h2 variants={fadeInUp} className="text-3xl md:text-4xl font-bold mb-4">
-            Ready to <span className="gradient-text">start dictating?</span>
-          </motion.h2>
-          <motion.p variants={fadeInUp} className="text-muted-foreground text-lg mb-10">
-            {user
-              ? "Download the desktop agent and start speaking instead of typing."
-              : "One command to install. No signup, no credit card, no limits."}
-          </motion.p>
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(current.command);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // ignore clipboard restrictions
+    }
+  };
 
-          <motion.div variants={fadeInUp} className="flex flex-col sm:flex-row items-center justify-center gap-4">
-            {user ? (
-              <Link href="/download">
-                <Button size="lg" className="gap-2 text-base px-8 h-12">
-                  <Download className="h-4 w-4" />
-                  Download for Desktop
-                </Button>
-              </Link>
-            ) : (
-              <Link href="/signup">
-                <Button size="lg" className="gap-2 text-base px-8 h-12">
-                  <Sparkles className="h-4 w-4" />
-                  Create Free Account
-                </Button>
-              </Link>
-            )}
-          </motion.div>
-
-          <motion.div variants={fadeInUp} className="mt-12 grid sm:grid-cols-3 gap-6 text-left">
-            {[
-              { label: "Windows", note: "Windows 10+", platform: "windows" },
-              { label: "macOS", note: "10.15+", platform: "macos" },
-              { label: "Linux", note: "X11 / Wayland", platform: "linux" },
-            ].map((platform) => (
-              <Link
-                key={platform.label}
-                href="/download"
-                className="flex items-center gap-3 p-4 rounded-xl border border-border bg-card/50 hover:bg-card transition-colors"
-              >
-                <Download className="h-5 w-5 text-primary shrink-0" />
-                <div className="flex-1">
-                  <div className="text-sm font-medium">{platform.label}</div>
-                  <div className="text-xs text-muted-foreground">{platform.note}</div>
-                </div>
-              </Link>
-            ))}
-          </motion.div>
-        </motion.div>
-      </div>
-    </section>
-  );
-}
-
-function CTABanner({ user }: { user: { name: string | null; email: string } | null }) {
-  return (
-    <section className="py-24 md:py-32">
-      <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <motion.div
-          className="relative rounded-3xl border border-border bg-gradient-to-br from-primary/10 via-purple-500/5 to-background p-10 md:p-16 text-center overflow-hidden"
-          initial="hidden"
-          whileInView="visible"
-          viewport={{ once: true }}
-          variants={staggerContainer}
-        >
-          <div className="absolute inset-0 pointer-events-none">
-            <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[600px] h-[300px] bg-primary/10 rounded-full blur-3xl" />
-          </div>
-
-          <div className="relative">
-            <motion.h2 variants={fadeInUp} className="text-3xl md:text-4xl font-bold mb-4">
-              Stop typing. Start speaking.
-            </motion.h2>
-            <motion.p variants={fadeInUp} className="text-muted-foreground text-lg mb-8 max-w-xl mx-auto">
-              {user
-                ? "Your account is ready. Download the agent and start dictating right now."
-                : "Download the free desktop agent and start dictating in under 60 seconds. No account required."}
-            </motion.p>
-            <motion.div variants={fadeInUp} className="flex flex-col sm:flex-row items-center justify-center gap-4">
-              {user ? (
-                <Link href="/download">
-                  <Button size="lg" className="gap-2 text-base px-8 h-12">
-                    Download Now
-                    <ArrowRight className="h-4 w-4" />
-                  </Button>
-                </Link>
-              ) : (
-                <>
-                  <Link href="/download">
-                    <Button size="lg" className="gap-2 text-base px-8 h-12">
-                      <Download className="h-4 w-4" />
-                      Download for Free
-                    </Button>
-                  </Link>
-                  <Link href="/signup">
-                    <Button size="lg" variant="outline" className="text-base px-8 h-12">
-                      Create Free Account
-                    </Button>
-                  </Link>
-                </>
-              )}
-            </motion.div>
-          </div>
-        </motion.div>
-      </div>
-    </section>
-  );
-}
-
-export default function CTASections({ user }: { user: { name: string | null; email: string } | null }) {
   return (
     <>
-      <FreeVsAccount />
-      <AgentMemoryLabsBridge />
-      <DownloadSection user={user} />
-      <CTABanner user={user} />
+      {/* 04 // INSTALL */}
+      <section id="install" className="py-24 sm:py-32 border-t border-white/[0.07]">
+        <div className="mx-auto max-w-[1160px] px-5 sm:px-8">
+          <div className="lf-chapter-head mb-10">
+            <span className="text-[#34d399]">04</span>
+            <span>Install v1.1.0</span>
+            <span className="lf-chapter-rule" data-rule />
+          </div>
+
+          <div data-reveal className="max-w-3xl">
+            <h2 className="text-[clamp(28px,3.8vw,46px)] font-semibold tracking-[-0.032em] leading-[1.06] text-[#f3f5f8]">
+              One command. Zero signup.
+            </h2>
+            <p className="mt-3 text-[15.5px] text-[#838a98]">
+              Paste into {current.shell} to install or update LocalFlow. Pulls the prebuilt GPU pill binary automatically from GitHub Releases.
+            </p>
+          </div>
+
+          {/* Installer console */}
+          <div data-reveal className="mt-8 lf-panel p-5 sm:p-7">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-5 border-b border-white/[0.08]">
+              <div className="inline-flex gap-1 p-1 rounded-md bg-[#08090c] border border-white/[0.08]">
+                {(Object.keys(INSTALLERS) as Platform[]).map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => {
+                      setPlatform(p);
+                      setCopied(false);
+                    }}
+                    className={`px-3 py-1 rounded font-mono text-[12px] transition-colors ${
+                      platform === p
+                        ? "bg-white/[0.12] text-[#f3f5f8]"
+                        : "text-[#838a98] hover:text-[#d5dbe6]"
+                    }`}
+                  >
+                    {INSTALLERS[p].label}
+                  </button>
+                ))}
+              </div>
+              <a
+                href={`/api/download?platform=${platform}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-mono text-[11.5px] text-[#838a98] hover:text-[#f3f5f8] transition-colors"
+              >
+                Inspect script
+                <ArrowUpRight className="h-3.5 w-3.5" />
+              </a>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center gap-3 p-4 rounded-md bg-[#08090c] border border-white/[0.09] font-mono text-[13px]">
+              <div className="flex items-start gap-2.5 flex-1 min-w-0">
+                <Terminal className="h-4 w-4 text-[#34d399] shrink-0 mt-0.5" />
+                <code className="text-[#f3f5f8] break-all">{current.command}</code>
+              </div>
+              <button
+                type="button"
+                onClick={handleCopy}
+                className="inline-flex items-center justify-center gap-1.5 h-8 px-3.5 rounded bg-[#f3f5f8] hover:bg-white text-[#08090c] text-[12px] font-medium shrink-0 transition-colors"
+              >
+                {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                {copied ? "Copied" : "Copy"}
+              </button>
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-[12.5px] text-[#838a98]">
+              <span>{current.launchHint}</span>
+              <Link
+                href="/setup"
+                className="inline-flex items-center gap-1 text-[#22d3ee] hover:underline font-mono text-[12px]"
+              >
+                BYOK Groq key setup
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </div>
+          </div>
+
+          {/* Local-first vs Optional Free Account */}
+          <div data-stagger-group className="mt-10 grid md:grid-cols-2 border border-white/[0.08]">
+            <div
+              data-stagger-item
+              className="p-6 sm:p-8 bg-[#0e1015]/70 backdrop-blur-md md:border-r border-b md:border-b-0 border-white/[0.08]"
+            >
+              <div className="flex items-baseline justify-between mb-6">
+                <div>
+                  <div className="font-mono text-[11px] uppercase tracking-[0.12em] text-[#34d399] mb-1">
+                    Recommended
+                  </div>
+                  <h3 className="text-[19px] font-medium text-[#f3f5f8]">Desktop App — No Account</h3>
+                </div>
+                <span className="font-mono text-[20px] text-[#f3f5f8]">$0</span>
+              </div>
+              <ul className="space-y-3 text-[14px] text-[#b8bec9]">
+                {LOCAL_FEATURES.map((item) => (
+                  <li key={item} className="flex items-start gap-2.5">
+                    <Check className="h-4 w-4 text-[#34d399] shrink-0 mt-0.5" />
+                    <span>{item}</span>
+                  </li>
+                ))}
+              </ul>
+              <div className="mt-7 pt-5 border-t border-white/[0.08]">
+                <Link
+                  href="/download"
+                  className="inline-flex items-center gap-2 text-[13.5px] font-medium text-[#f3f5f8] hover:text-[#22d3ee] transition-colors"
+                >
+                  Open full download page
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </Link>
+              </div>
+            </div>
+
+            <div data-stagger-item className="p-6 sm:p-8 bg-[#0e1015]/50 backdrop-blur-md">
+              <div className="flex items-baseline justify-between mb-6">
+                <div>
+                  <div className="font-mono text-[11px] uppercase tracking-[0.12em] text-[#838a98] mb-1">
+                    Optional
+                  </div>
+                  <h3 className="text-[19px] font-medium text-[#f3f5f8]">Free Web Account</h3>
+                </div>
+                <span className="font-mono text-[20px] text-[#f3f5f8]">$0</span>
+              </div>
+              <ul className="space-y-3 text-[14px] text-[#838a98]">
+                {ACCOUNT_FEATURES.map((item) => (
+                  <li key={item} className="flex items-start gap-2.5">
+                    <Check className="h-4 w-4 text-[#22d3ee] shrink-0 mt-0.5" />
+                    <span>{item}</span>
+                  </li>
+                ))}
+              </ul>
+              <div className="mt-7 pt-5 border-t border-white/[0.08]">
+                {user ? (
+                  <Link
+                    href="/dashboard"
+                    className="inline-flex items-center gap-2 text-[13.5px] font-medium text-[#22d3ee] hover:underline"
+                  >
+                    Open Web Dashboard
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </Link>
+                ) : (
+                  <Link
+                    href="/signup"
+                    className="inline-flex items-center gap-2 text-[13.5px] font-medium text-[#22d3ee] hover:underline"
+                  >
+                    Create free account
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </Link>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Quiet Agent Memory Labs attribution strip */}
+      <section className="py-16 sm:py-20 border-t border-white/[0.07]">
+        <div className="mx-auto max-w-[1160px] px-5 sm:px-8">
+          <div
+            data-reveal
+            className="lf-panel p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6"
+          >
+            <div className="max-w-xl">
+              <div className="font-mono text-[11px] uppercase tracking-[0.12em] text-[#838a98] mb-2">
+                Built by Agent Memory Labs
+              </div>
+              <h3 className="text-[20px] sm:text-[22px] font-medium tracking-[-0.02em] text-[#f3f5f8]">
+                Persistent memory &amp; knowledge graphs for AI agents.
+              </h3>
+              <p className="mt-2 text-[14.5px] text-[#838a98]">
+                LocalFlow is a free open-source tool from the team building hosted vector memory and long-term recall infrastructure for production agents.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 shrink-0">
+              <a
+                href="https://agentmemorylabs.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 h-10 px-4 rounded-md border border-white/[0.14] hover:border-white/[0.3] bg-white/[0.04] text-[13.5px] font-medium text-[#f3f5f8] transition-colors"
+              >
+                agentmemorylabs.com
+                <ArrowUpRight className="h-3.5 w-3.5 text-[#838a98]" />
+              </a>
+              <a
+                href="https://github.com/jarmen423/localflow"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 h-10 px-4 rounded-md border border-white/[0.08] hover:border-white/[0.2] text-[13.5px] text-[#b8bec9] hover:text-[#f3f5f8] transition-colors"
+              >
+                Source on GitHub
+                <ArrowUpRight className="h-3.5 w-3.5 text-[#838a98]" />
+              </a>
+            </div>
+          </div>
+        </div>
+      </section>
     </>
   );
 }

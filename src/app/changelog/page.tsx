@@ -2,14 +2,12 @@ import type { ReactElement } from "react";
 import Link from "next/link";
 import { readFileSync } from "fs";
 import { join } from "path";
-import { ArrowLeft, Mic } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { ArrowLeft } from "lucide-react";
+import { LocalFlowMark } from "@/components/landing/brand-mark";
 
 export const dynamic = "force-dynamic";
 
 function renderMarkdown(md: string): ReactElement[] {
-  // Very small markdown subset for CHANGELOG.md: headings, bullets, bold, code, hr.
-  // We intentionally avoid a real markdown renderer dep to keep this page self-contained.
   const lines = md.split("\n");
   const out: ReactElement[] = [];
   let bullets: string[] = [];
@@ -20,7 +18,7 @@ function renderMarkdown(md: string): ReactElement[] {
   const flushBullets = () => {
     if (bullets.length) {
       out.push(
-        <ul key={key++} className="list-disc pl-6 space-y-1 my-3 text-sm text-muted-foreground">
+        <ul key={key++} className="list-disc pl-5 space-y-1.5 my-3 text-[14px] text-[#b8bec9]">
           {bullets.map((b, i) => (
             <li key={i} dangerouslySetInnerHTML={{ __html: inline(b) }} />
           ))}
@@ -35,8 +33,11 @@ function renderMarkdown(md: string): ReactElement[] {
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
-      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-      .replace(/`([^`]+)`/g, '<code class="px-1 py-0.5 rounded bg-muted text-xs font-mono">$1</code>');
+      .replace(/\*\*([^*]+)\*\*/g, '<strong class="text-[#f3f5f8] font-medium">$1</strong>')
+      .replace(
+        /`([^`]+)`/g,
+        '<code class="px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/[0.08] text-[12px] font-mono text-[#f3f5f8]">$1</code>'
+      );
 
   for (const raw of lines) {
     const line = raw;
@@ -47,8 +48,11 @@ function renderMarkdown(md: string): ReactElement[] {
         codeBuf = [];
       } else {
         out.push(
-          <pre key={key++} className="rounded-lg bg-muted border border-border p-3 my-3 overflow-x-auto">
-            <code className="text-xs font-mono">{codeBuf.join("\n")}</code>
+          <pre
+            key={key++}
+            className="rounded-md bg-[#0e1015] border border-white/[0.08] p-3.5 my-3 overflow-x-auto"
+          >
+            <code className="text-[12px] font-mono text-[#f3f5f8]">{codeBuf.join("\n")}</code>
           </pre>
         );
         inCode = false;
@@ -62,20 +66,23 @@ function renderMarkdown(md: string): ReactElement[] {
     if (line.startsWith("## ")) {
       flushBullets();
       out.push(
-        <h2 key={key++} className="text-2xl font-bold mt-10 mb-3">
+        <h2
+          key={key++}
+          className="text-[22px] font-semibold tracking-[-0.02em] text-[#f3f5f8] mt-10 mb-3 pt-6 border-t border-white/[0.08]"
+        >
           {line.replace(/^##\s+/, "")}
         </h2>
       );
     } else if (line.startsWith("### ")) {
       flushBullets();
       out.push(
-        <h3 key={key++} className="text-lg font-semibold mt-6 mb-2">
+        <h3 key={key++} className="text-[16px] font-medium text-[#f3f5f8] mt-6 mb-2">
           {line.replace(/^###\s+/, "")}
         </h3>
       );
     } else if (line.startsWith("---")) {
       flushBullets();
-      out.push(<hr key={key++} className="my-6 border-border" />);
+      out.push(<hr key={key++} className="my-6 border-white/[0.08]" />);
     } else if (line.startsWith("- ") || line.startsWith("* ")) {
       bullets.push(line.replace(/^[-*]\s+/, ""));
     } else if (line.trim() === "") {
@@ -83,7 +90,11 @@ function renderMarkdown(md: string): ReactElement[] {
     } else {
       flushBullets();
       out.push(
-        <p key={key++} className="text-sm text-muted-foreground leading-relaxed my-2" dangerouslySetInnerHTML={{ __html: inline(line) }} />
+        <p
+          key={key++}
+          className="text-[14px] text-[#838a98] leading-relaxed my-2"
+          dangerouslySetInnerHTML={{ __html: inline(line) }}
+        />
       );
     }
   }
@@ -105,7 +116,7 @@ function readVersion(): string {
     const p = join(process.cwd(), "agent", "version.txt");
     return readFileSync(p, "utf-8").trim();
   } catch {
-    return "1.0.1";
+    return "1.1.0";
   }
 }
 
@@ -113,39 +124,39 @@ export default function ChangelogPage() {
   const md = readChangelog();
   const version = readVersion();
   return (
-    <div className="min-h-screen bg-background">
-      {/* Top bar */}
-      <div className="px-4 sm:px-6 lg:px-8 py-4 flex items-center justify-between border-b border-border/50">
-        <Link href="/" className="flex items-center gap-2.5 w-fit">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary/10">
-            <Mic className="h-5 w-5 text-primary" />
-          </div>
-          <span className="text-xl font-bold gradient-text">LocalFlow</span>
-        </Link>
-        <Link href="/">
-          <Button variant="ghost" size="sm" className="gap-1.5">
-            <ArrowLeft className="h-4 w-4" />
+    <div className="min-h-screen bg-[#08090c] text-[#b8bec9]">
+      <header className="border-b border-white/[0.08] bg-[#08090c]/85 backdrop-blur-xl">
+        <div className="mx-auto max-w-[820px] h-14 px-5 sm:px-8 flex items-center justify-between">
+          <Link href="/" className="flex items-center gap-2.5 text-[#f3f5f8]">
+            <LocalFlowMark className="h-5 w-5" />
+            <span className="text-[15px] font-semibold tracking-[-0.02em]">LocalFlow</span>
+          </Link>
+          <Link
+            href="/"
+            className="inline-flex items-center gap-1.5 text-[13px] text-[#838a98] hover:text-[#f3f5f8] transition-colors"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
             Back to home
-          </Button>
-        </Link>
-      </div>
+          </Link>
+        </div>
+      </header>
 
-      <div className="mx-auto max-w-3xl px-4 sm:px-6 lg:px-8 py-16">
-        <div className="mb-8">
-          <span className="inline-flex items-center gap-2 rounded-full bg-primary/10 border border-primary/20 px-3 py-1 text-xs font-medium text-primary mb-4">
-            Current version: v{version}
-          </span>
-          <h1 className="text-4xl font-bold mb-3">What&rsquo;s new in LocalFlow</h1>
-          <p className="text-muted-foreground text-lg">
-            Every release of the LocalFlow desktop agent and hosted API, with
-            detailed notes on what changed and why.
+      <main className="mx-auto max-w-[820px] px-5 sm:px-8 py-14 sm:py-20">
+        <div className="mb-10">
+          <div className="lf-slate mb-4">
+            <span className="text-[#34d399]">Current: v{version}</span>
+            <span>Desktop Agent + Pill + API</span>
+          </div>
+          <h1 className="text-[clamp(30px,4.2vw,44px)] font-semibold tracking-[-0.032em] leading-[1.08] text-[#f3f5f8]">
+            Release Changelog
+          </h1>
+          <p className="mt-2.5 text-[15.5px] text-[#838a98]">
+            Every release of the LocalFlow desktop app, native GPU pill, and hosted API.
           </p>
         </div>
 
-        <div className="prose prose-invert max-w-none">
-          {renderMarkdown(md)}
-        </div>
-      </div>
+        <article>{renderMarkdown(md)}</article>
+      </main>
     </div>
   );
 }

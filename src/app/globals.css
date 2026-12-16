@@ -108,25 +108,156 @@
  *   - HSL color space: Consistent format for manipulation
  */
 .dark {
-  --background: 222.2 84% 4.9%;     /* Dark blue-gray background */
-  --foreground: 210 40% 98%;        /* Light gray text */
-  --card: 222.2 84% 4.9%;           /* Card backgrounds */
-  --card-foreground: 210 40% 98%;
-  --popover: 222.2 84% 4.9%;
-  --popover-foreground: 210 40% 98%;
-  --primary: 217.2 91.2% 59.8%;     /* Bright blue primary */
-  --primary-foreground: 222.2 47.4% 11.2%;
-  --secondary: 217.2 32.6% 17.5%;   /* Darker secondary */
-  --secondary-foreground: 210 40% 98%;
-  --muted: 217.2 32.6% 17.5%;       /* Subtle backgrounds */
-  --muted-foreground: 215 20.2% 65.1%;
-  --accent: 217.2 32.6% 17.5%;
-  --accent-foreground: 210 40% 98%;
-  --destructive: 0 62.8% 30.6%;     /* Darker red for dark theme */
+  --background: 228 18% 4%;         /* #08090c quiet studio obsidian */
+  --foreground: 220 20% 95%;        /* #f1f3f7 crisp pearl */
+  --card: 226 17% 7%;               /* #0e1015 obsidian panel */
+  --card-foreground: 220 20% 95%;
+  --popover: 226 17% 7%;
+  --popover-foreground: 220 20% 95%;
+  --primary: 188 86% 53%;           /* #22d3ee glacial cyan signal */
+  --primary-foreground: 228 18% 5%;
+  --secondary: 225 14% 11%;
+  --secondary-foreground: 220 20% 95%;
+  --muted: 225 14% 11%;
+  --muted-foreground: 220 11% 56%;
+  --accent: 225 14% 13%;
+  --accent-foreground: 220 20% 95%;
+  --destructive: 0 62.8% 40%;
   --destructive-foreground: 210 40% 98%;
-  --border: 217.2 32.6% 17.5%;      /* Subtle borders */
-  --input: 217.2 32.6% 17.5%;
-  --ring: 224.3 76.3% 48%;          /* Brighter focus ring for visibility */
+  --border: 225 14% 14%;
+  --input: 225 14% 15%;
+  --ring: 188 86% 53%;
+}
+
+/* ============================================================================
+   LocalFlow Studio Darkroom Tokens & Hairline Primitives
+   ============================================================================ */
+:root {
+  --lf-bg: #08090c;
+  --lf-panel: #0e1015;
+  --lf-raised: #14171f;
+  --lf-line: rgb(255 255 255 / 0.08);
+  --lf-line-strong: rgb(255 255 255 / 0.15);
+  --lf-text: #f3f5f8;
+  --lf-text-2: #b8bec9;
+  --lf-text-3: #838a98;
+  --lf-text-4: #565d6b;
+  --lf-cyan: #22d3ee;
+  --lf-mint: #34d399;
+  --lf-amber: #ff9e2c;
+  --lf-coral: #ff3b6b;
+  --lf-violet: #a78bfa;
+  --lf-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --lf-ease-expo: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+html {
+  background: var(--lf-bg);
+  scroll-padding-top: 72px;
+  overflow-x: clip;
+}
+
+body {
+  overflow-x: clip;
+}
+
+html.lenis,
+html.lenis body {
+  height: auto;
+}
+
+.lenis.lenis-smooth {
+  scroll-behavior: auto !important;
+}
+
+.lenis.lenis-smooth [data-lenis-prevent] {
+  overscroll-behavior: contain;
+}
+
+.lenis.lenis-stopped {
+  overflow: clip;
+}
+
+.lf-slate {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  font-family: var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--lf-text-3);
+}
+
+.lf-slate > span + span::before {
+  content: "";
+  display: inline-block;
+  width: 3px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--lf-text-4);
+  vertical-align: middle;
+  margin-right: 14px;
+}
+
+.lf-chapter-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-family: var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace;
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--lf-text-3);
+}
+
+.lf-chapter-rule {
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, var(--lf-line-strong), var(--lf-line) 65%, transparent);
+  transform-origin: left center;
+}
+
+.lf-panel {
+  position: relative;
+  background: rgb(14 16 21 / 0.72);
+  border: 1px solid var(--lf-line);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  transition: border-color 220ms var(--lf-ease-out), background-color 220ms var(--lf-ease-out);
+}
+
+.lf-panel:hover {
+  border-color: var(--lf-line-strong);
+  background: rgb(19 22 29 / 0.84);
+}
+
+.lf-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.9rem;
+  height: 1.75rem;
+  padding: 0 0.5rem;
+  font-family: var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--lf-text);
+  background: rgb(255 255 255 / 0.04);
+  border: 1px solid var(--lf-line-strong);
+  border-bottom-color: rgb(255 255 255 / 0.24);
+  border-radius: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 /**
@@ -241,7 +372,7 @@ body {
  *   - -webkit-text-fill-color: transparent: Shows gradient through text
  */
 .gradient-text {
-  background: linear-gradient(135deg, #3b82f6 0%, #8b5cf6 100%);
+  background: linear-gradient(125deg, #f3f5f8 10%, #22d3ee 65%, #34d399 100%);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
   background-clip: text;
