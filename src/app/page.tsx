@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { WebGPUStageProvider } from "@/components/landing/webgpu-stage";
 import Navbar from "@/components/landing/navbar";
 import HeroSection from "@/components/landing/hero-section";
 import FeatureShowcase from "@/components/landing/feature-showcase";
@@ -20,12 +21,14 @@ export default function LandingPage() {
   }, []);
 
   return (
-    <main className="min-h-screen bg-background">
-      <Navbar user={user} setUser={setUser} />
-      <HeroSection />
-      <FeatureShowcase />
-      <CTASections user={user} />
-      <Footer />
-    </main>
+    <WebGPUStageProvider>
+      <main id="main" className="min-h-screen text-[#b8bec9]">
+        <Navbar user={user} setUser={setUser} />
+        <HeroSection />
+        <FeatureShowcase />
+        <CTASections user={user} />
+        <Footer />
+      </main>
+    </WebGPUStageProvider>
   );
 }

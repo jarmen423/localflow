@@ -5,6 +5,35 @@ All notable changes to LocalFlow will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-15
+
+### Added - Native Rust WebGPU Liquid Glass Pill (`localflow-pill`)
+
+- Standalone native `wgpu` / WGSL floating capsule overlay (~15 MB RAM on DX12, Vulkan, and Metal) with zero Electron or GUI framework overhead.
+- Four-ribbon Vivid Harmonic Ribbon optical shader with curated per-state color chords (`Dictating`, `Speaking`, `Refining`, `Translating`, `Paused`, `Ready`, `Error`, `WakeArmed`).
+- Compact pill-sized optical startup vortex (`Booting` → `Ready` emerald phosphor bloom) paired with a pure-stdlib stereo ready chime so you know immediately when hotkeys are live.
+- Prebuilt binaries for Windows (`x86_64`), Linux (`x86_64`), and macOS (`arm64`) published via GitHub Actions Releases and auto-downloaded by `install-agent.ps1` / `install-agent.sh` (no Rust compiler needed).
+
+### Added - Highlight-to-Speech (Read Aloud) & Hover Timeline Scrubber
+
+- Highlight text anywhere and press `Alt+R` to strip markdown/code noise and play natural speech aloud.
+- Global playback controls: `Alt+Space` (pause/resume), `Alt+[` / `Alt+]` (1-second seek back/forward).
+- Hovering over the floating pill during TTS seamlessly morphs it into a live interactive SDF timeline scrubber (Play/Pause, scrubbable rail with ghost preview bead, `-1s` rewind, and Skip).
+
+### Added - Native OS Desktop App, System Tray & Localhost Tools
+
+- Windowless `localflow` GUI launcher (`[project.gui-scripts]`) with automatic Start Menu shortcuts & icon on Windows, `.desktop` launchers & 256px icon on Linux, and LaunchAgent on macOS, plus single-instance guard and graceful shutdown (`localflow-agent --stop`).
+- Localhost HTML Ribbon Color Picker (`localflow-agent --color-picker`) for live customization of all four ribbon chords (`~/.localflow/pill-theme.json`, 0 MB RAM when closed).
+- Upgraded Recovery Console (`localflow-recover` / `--recover`): added one-click **Copy audio path**, **Open in Explorer** (highlights the exact `.wav` or `.txt` file), and **Open Failed / History Folder** backed by a sandboxed ephemeral `127.0.0.1` server that auto-closes when you close the browser tab.
+
+### Fixed - Hotkeys, Fast Startup & Cross-Platform Installers
+
+- Normalized `pynput 1.8.2` left/right modifier tokens and OEM VK fallbacks so Logitech Options+ mouse side buttons (`Right Alt + .`) and keyboard toggles fire reliably without paste-loop retriggering.
+- Parallelized pill startup and replaced eager `scipy`/`dotenv` imports with stdlib equivalents for fast cold launch.
+- Fixed fast `.env` loader stripping unquoted inline `# comments`, stripped UTF-8 BOM from `install-agent.ps1` and `/api/download`, hardened Linux `--diag` on headless shells, and added automatic `--python 3.12` fallback in `install-agent.ps1`.
+
+---
+
 ## [1.0.1] - 2026-06-27
 
 ### Added - Auto-Mute System Audio During Dictation

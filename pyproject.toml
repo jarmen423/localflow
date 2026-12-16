@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "localflow-agent"
-version = "1.0.1"
+version = "1.1.0"
 description = "LocalFlow desktop app — system-wide dictation, highlight-to-speech, and GPU shader pill."
 readme = "agent/README.md"
 requires-python = ">=3.10"

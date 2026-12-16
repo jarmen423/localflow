@@ -2,9 +2,7 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { motion } from "framer-motion";
 import {
-  Mic,
   Download,
   Key,
   Terminal,
@@ -13,19 +11,10 @@ import {
   Copy,
   Check,
   ExternalLink,
+  ArrowLeft,
 } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-
-const fadeInUp = {
-  hidden: { opacity: 0, y: 20 },
-  visible: (i = 0) => ({
-    opacity: 1,
-    y: 0,
-    transition: { delay: i * 0.1, duration: 0.5, ease: "easeOut" },
-  }),
-};
+import { LocalFlowMark } from "@/components/landing/brand-mark";
 
 function CopyButton({ text, label }: { text: string; label: string }) {
   const [copied, setCopied] = useState(false);
@@ -33,16 +22,17 @@ function CopyButton({ text, label }: { text: string; label: string }) {
   const handleCopy = async () => {
     await navigator.clipboard.writeText(text);
     setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    setTimeout(() => setCopied(false), 1800);
   };
 
   return (
     <button
+      type="button"
       onClick={handleCopy}
-      className="inline-flex items-center gap-1.5 text-xs text-primary hover:text-primary/80 transition-colors"
+      className="inline-flex items-center gap-1.5 font-mono text-[11.5px] text-[#22d3ee] hover:text-white transition-colors"
     >
       {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-      {copied ? "Copied!" : label}
+      {copied ? "Copied" : label}
     </button>
   );
 }
@@ -56,29 +46,29 @@ function ConfigGenerator() {
   const handleCopy = async () => {
     await navigator.clipboard.writeText(config);
     setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    setTimeout(() => setCopied(false), 1800);
   };
 
   return (
     <div className="space-y-4">
       <div className="space-y-2">
-        <label className="text-sm font-medium">Your Groq API Key</label>
+        <label className="text-[13.5px] font-medium text-[#f3f5f8]">Your Groq API Key</label>
         <Input
           type="password"
           placeholder="gsk_..."
           value={apiKey}
           onChange={(e) => setApiKey(e.target.value)}
-          className="font-mono text-sm"
+          className="font-mono text-sm bg-[#08090c] border-white/[0.12]"
         />
-        <p className="text-xs text-muted-foreground">
-          Paste your key to generate the config file content.{" "}
+        <p className="text-[12.5px] text-[#838a98]">
+          Paste your key to generate <code className="font-mono text-[#f3f5f8]">config.json</code> locally in your browser (never uploaded).{" "}
           <a
             href="https://console.groq.com/keys"
             target="_blank"
             rel="noopener noreferrer"
-            className="text-primary hover:underline inline-flex items-center gap-0.5"
+            className="text-[#22d3ee] hover:underline inline-flex items-center gap-0.5"
           >
-            Get a key
+            Get a free Groq key
             <ExternalLink className="h-3 w-3" />
           </a>
         </p>
@@ -87,23 +77,24 @@ function ConfigGenerator() {
       {apiKey.trim() && (
         <div className="space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-medium">Config file content</span>
+            <span className="font-mono text-[11.5px] uppercase tracking-[0.1em] text-[#838a98]">
+              config.json
+            </span>
             <button
+              type="button"
               onClick={handleCopy}
-              className="inline-flex items-center gap-1.5 text-xs text-primary hover:text-primary/80 transition-colors"
+              className="inline-flex items-center gap-1.5 font-mono text-[11.5px] text-[#22d3ee] hover:text-white transition-colors"
             >
               {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-              {copied ? "Copied!" : "Copy"}
+              {copied ? "Copied" : "Copy"}
             </button>
           </div>
-          <div className="bg-muted rounded-lg p-4 font-mono text-sm overflow-x-auto">
-            <pre className="text-foreground/90">{config}</pre>
+          <div className="bg-[#08090c] border border-white/[0.09] rounded-md p-4 font-mono text-[13px] overflow-x-auto">
+            <pre className="text-[#f3f5f8]">{config}</pre>
           </div>
-          <p className="text-xs text-muted-foreground">
-            Save this as <code className="bg-muted px-1 py-0.5 rounded">~/.localflow/config.json</code> on
-            macOS/Linux or{" "}
-            <code className="bg-muted px-1 py-0.5 rounded">%USERPROFILE%\.localflow\config.json</code> on
-            Windows.
+          <p className="text-[12px] text-[#838a98]">
+            Save to <code className="font-mono text-[#f3f5f8]">~/.localflow/config.json</code> (macOS/Linux) or{" "}
+            <code className="font-mono text-[#f3f5f8]">%USERPROFILE%\.localflow\config.json</code> (Windows).
           </p>
         </div>
       )}
@@ -111,308 +102,199 @@ function ConfigGenerator() {
   );
 }
 
+const HOTKEY_REF = [
+  { key: "Alt + L", desc: "Raw dictation — hold to speak, release to paste" },
+  { key: "Alt + .", desc: "Toggle dictation — tap to start/stop (mouse-button friendly)" },
+  { key: "Alt + M", desc: "Format mode — structured outlines, bullets & lists" },
+  { key: "Alt + T", desc: "Toggle translation mode (speak any language → English)" },
+  { key: "Alt + R", desc: "Read highlighted text aloud (with hover timeline scrubber)" },
+  { key: "Alt + Space", desc: "Pause / resume speech · Alt+[ / Alt+] seek 1s" },
+  { key: "Alt + J", desc: "Reformat highlighted text (Markdown, JSON, JSONL, CSV)" },
+  { key: "Alt + N", desc: "Clean up punctuation & grammar on highlighted text" },
+  { key: "Alt + A", desc: "Voice agent — ask a question, paste grounded answer" },
+];
+
 export default function SetupPage() {
-  const [platform, setPlatform] = useState<"windows" | "mac" | "linux">("windows");
+  const [platform, setPlatform] = useState<"windows" | "macos" | "linux">("windows");
 
   useEffect(() => {
-    const p = navigator.platform.toLowerCase();
+    const p = navigator.userAgent.toLowerCase();
     if (p.includes("win")) setPlatform("windows");
-    else if (p.includes("mac")) setPlatform("mac");
+    else if (p.includes("mac")) setPlatform("macos");
     else setPlatform("linux");
   }, []);
 
   const installCommand =
     platform === "windows"
-      ? 'irm https://dictate.agentmemorylabs.com/api/download?platform=windows | iex'
-      : 'curl -fsSL https://dictate.agentmemorylabs.com/api/download?platform=linux | bash';
-
-  const steps = [
-    {
-      number: "01",
-      icon: Download,
-      title: "Install the Agent",
-      description:
-        "LocalFlow runs as a lightweight desktop agent that listens for global hotkeys. Install it with a single command.",
-      content: (
-        <div className="space-y-3">
-          <div className="flex gap-2">
-            {(["windows", "mac", "linux"] as const).map((p) => (
-              <button
-                key={p}
-                onClick={() => setPlatform(p)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium capitalize transition-colors ${
-                  platform === p
-                    ? "bg-primary text-primary-foreground"
-                    : "bg-muted text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {p}
-              </button>
-            ))}
-          </div>
-          <div className="relative bg-muted rounded-lg p-4 font-mono text-sm overflow-x-auto">
-            <code className="text-foreground/90">{installCommand}</code>
-            <div className="absolute top-2 right-2">
-              <CopyButton text={installCommand} label="Copy" />
-            </div>
-          </div>
-          <p className="text-xs text-muted-foreground">
-            Or download the script manually from the{" "}
-            <Link href="/download" className="text-primary hover:underline">
-              download page
-            </Link>
-            .
-          </p>
-        </div>
-      ),
-    },
-    {
-      number: "02",
-      icon: Key,
-      title: "Get Your Groq API Key",
-      description:
-        "LocalFlow uses Groq for fast, high-quality transcription. Sign up for a free Groq account and grab your API key.",
-      content: (
-        <div className="space-y-3">
-          <a
-            href="https://console.groq.com/keys"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-2 text-sm text-primary hover:text-primary/80 transition-colors"
-          >
-            Open Groq Console
-            <ExternalLink className="h-3.5 w-3.5" />
-          </a>
-          <ul className="space-y-2 text-sm text-muted-foreground">
-            <li className="flex items-start gap-2">
-              <CheckCircle2 className="h-4 w-4 text-primary mt-0.5 shrink-0" />
-              <span>Create a free account at console.groq.com</span>
-            </li>
-            <li className="flex items-start gap-2">
-              <CheckCircle2 className="h-4 w-4 text-primary mt-0.5 shrink-0" />
-              <span>Navigate to API Keys and create a new key</span>
-            </li>
-            <li className="flex items-start gap-2">
-              <CheckCircle2 className="h-4 w-4 text-primary mt-0.5 shrink-0" />
-              <span>Copy the key — you&apos;ll paste it on first run</span>
-            </li>
-          </ul>
-          <div className="bg-amber-500/10 border border-amber-500/20 rounded-lg p-3">
-            <p className="text-xs text-amber-700 dark:text-amber-400">
-              <strong>Why BYOK?</strong> Groq charges ~$0.11/hour of audio. We can&apos;t afford to host
-              transcription for all users, so you bring your own key. Your key is never stored on our
-              servers — it travels with each request and is used only to call Groq on your behalf.
-            </p>
-          </div>
-        </div>
-      ),
-    },
-    {
-      number: "03",
-      icon: Terminal,
-      title: "Run & Configure",
-      description:
-        "Start the agent. On first run, it will prompt you for your Groq API key and save it to ~/.localflow/config.json.",
-      content: (
-        <div className="space-y-3">
-          <div className="relative bg-muted rounded-lg p-4 font-mono text-sm overflow-x-auto">
-            <code className="text-foreground/90">localflow-agent</code>
-            <div className="absolute top-2 right-2">
-              <CopyButton text="localflow-agent" label="Copy" />
-            </div>
-          </div>
-          <ul className="space-y-2 text-sm text-muted-foreground">
-            <li className="flex items-start gap-2">
-              <CheckCircle2 className="h-4 w-4 text-primary mt-0.5 shrink-0" />
-              <span>The agent starts and listens for your hotkey (default: Alt+L)</span>
-            </li>
-            <li className="flex items-start gap-2">
-              <CheckCircle2 className="h-4 w-4 text-primary mt-0.5 shrink-0" />
-              <span>On first run, paste your Groq API key when prompted</span>
-            </li>
-            <li className="flex items-start gap-2">
-              <CheckCircle2 className="h-4 w-4 text-primary mt-0.5 shrink-0" />
-              <span>Hold Alt+L to record, release to transcribe and paste</span>
-            </li>
-          </ul>
-          <div className="text-xs text-muted-foreground">
-            <p className="font-medium text-foreground/80 mb-1">Alternative: Environment Variable</p>
-            <p>
-              You can also set{" "}
-              <code className="bg-muted px-1 py-0.5 rounded text-xs">GROQ_API_KEY</code> as an
-              environment variable instead of using the interactive prompt.
-            </p>
-          </div>
-        </div>
-      ),
-    },
-  ];
+      ? "irm https://dictate.agentmemorylabs.com/api/download?platform=windows | iex"
+      : platform === "macos"
+      ? "curl -fsSL https://dictate.agentmemorylabs.com/api/download?platform=macos | bash"
+      : "curl -fsSL https://dictate.agentmemorylabs.com/api/download?platform=linux | bash";
 
   return (
-    <div className="min-h-screen bg-background">
-      {/* Header */}
-      <header className="border-b border-border/50">
-        <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8">
-          <div className="flex h-16 items-center justify-between">
-            <Link href="/" className="flex items-center gap-2.5">
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary/10">
-                <Mic className="h-5 w-5 text-primary" />
-              </div>
-              <span className="text-xl font-bold gradient-text">LocalFlow</span>
+    <div className="min-h-screen bg-[#08090c] text-[#b8bec9]">
+      <header className="border-b border-white/[0.08] bg-[#08090c]/85 backdrop-blur-xl">
+        <div className="mx-auto max-w-[880px] h-14 px-5 sm:px-8 flex items-center justify-between">
+          <Link href="/" className="flex items-center gap-2.5 text-[#f3f5f8]">
+            <LocalFlowMark className="h-5 w-5" />
+            <span className="text-[15px] font-semibold tracking-[-0.02em]">LocalFlow</span>
+          </Link>
+          <div className="flex items-center gap-4 text-[13px]">
+            <Link href="/download" className="text-[#838a98] hover:text-[#f3f5f8] transition-colors">
+              Download
             </Link>
-            <Link href="/">
-              <Button variant="ghost" size="sm">
-                Back to Home
-              </Button>
+            <Link href="/" className="inline-flex items-center gap-1.5 text-[#838a98] hover:text-[#f3f5f8] transition-colors">
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Home
             </Link>
           </div>
         </div>
       </header>
 
-      {/* Hero */}
-      <section className="pt-16 pb-12">
-        <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8 text-center">
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.5 }}
-          >
-            <h1 className="text-4xl sm:text-5xl font-bold tracking-tight mb-4">
-              Get Started with{" "}
-              <span className="gradient-text">LocalFlow</span>
-            </h1>
-            <p className="text-lg text-muted-foreground max-w-2xl mx-auto">
-              Three simple steps to voice-powered productivity. No local servers required — just the
-              agent and your Groq API key.
-            </p>
-          </motion.div>
+      <main className="mx-auto max-w-[880px] px-5 sm:px-8 py-14 sm:py-20 space-y-12">
+        <div>
+          <div className="lf-slate mb-4">
+            <span className="text-[#34d399]">v1.1.0 Setup</span>
+            <span>BYOK Cloud · LAN · Local</span>
+          </div>
+          <h1 className="text-[clamp(30px,4.2vw,46px)] font-semibold tracking-[-0.032em] leading-[1.08] text-[#f3f5f8]">
+            Get started with LocalFlow
+          </h1>
+          <p className="mt-3 text-[16px] text-[#838a98] max-w-2xl">
+            Three steps to system-wide dictation, highlight-to-speech, and the native Rust GPU pill. No local web servers required.
+          </p>
         </div>
-      </section>
 
-      {/* Steps */}
-      <section className="pb-20">
-        <div className="mx-auto max-w-3xl px-4 sm:px-6 lg:px-8 space-y-8">
-          {steps.map((step, i) => (
-            <motion.div
-              key={step.number}
-              custom={i}
-              variants={fadeInUp}
-              initial="hidden"
-              whileInView="visible"
-              viewport={{ once: true, margin: "-50px" }}
-            >
-              <Card>
-                <CardHeader className="pb-4">
-                  <div className="flex items-start gap-4">
-                    <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10 shrink-0">
-                      <step.icon className="h-5 w-5 text-primary" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-3 mb-1">
-                        <span className="text-xs font-mono text-primary/70">{step.number}</span>
-                        <CardTitle className="text-lg">{step.title}</CardTitle>
-                      </div>
-                      <CardDescription>{step.description}</CardDescription>
-                    </div>
-                  </div>
-                </CardHeader>
-                <CardContent className="pt-0 pl-[72px]">{step.content}</CardContent>
-              </Card>
-            </motion.div>
-          ))}
-        </div>
-      </section>
+        {/* Step 01 */}
+        <section className="lf-panel p-6 sm:p-7 space-y-4">
+          <div className="flex items-center gap-3">
+            <span className="font-mono text-[11px] text-[#22d3ee]">01</span>
+            <Download className="h-4 w-4 text-[#22d3ee]" />
+            <h2 className="text-[18px] font-medium text-[#f3f5f8]">Install the Desktop App &amp; GPU Pill</h2>
+          </div>
+          <p className="text-[14px] text-[#838a98]">
+            Installs <code className="font-mono text-[#f3f5f8]">localflow</code>, <code className="font-mono text-[#f3f5f8]">localflow-agent</code>, <code className="font-mono text-[#f3f5f8]">localflow-recover</code>, the prebuilt <code className="font-mono text-[#f3f5f8]">localflow-pill</code> binary, and native Start Menu / desktop shortcuts.
+          </p>
+          <div className="flex gap-1 p-1 w-fit rounded-md bg-[#08090c] border border-white/[0.08]">
+            {(["windows", "macos", "linux"] as const).map((p) => (
+              <button
+                key={p}
+                type="button"
+                onClick={() => setPlatform(p)}
+                className={`px-3 py-1 rounded font-mono text-[12px] transition-colors ${
+                  platform === p ? "bg-white/[0.12] text-[#f3f5f8]" : "text-[#838a98] hover:text-white"
+                }`}
+              >
+                {p === "macos" ? "macOS" : p[0].toUpperCase() + p.slice(1)}
+              </button>
+            ))}
+          </div>
+          <div className="relative bg-[#08090c] border border-white/[0.09] rounded-md p-4 pr-20 font-mono text-[13px] overflow-x-auto">
+            <code className="text-[#f3f5f8]">{installCommand}</code>
+            <div className="absolute top-3.5 right-3.5">
+              <CopyButton text={installCommand} label="Copy" />
+            </div>
+          </div>
+        </section>
 
-      {/* Quick Config Generator */}
-      <section className="pb-20">
-        <div className="mx-auto max-w-3xl px-4 sm:px-6 lg:px-8">
-          <motion.div
-            variants={fadeInUp}
-            initial="hidden"
-            whileInView="visible"
-            viewport={{ once: true }}
-          >
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <Key className="h-5 w-5 text-primary" />
-                  Quick Config Generator
-                </CardTitle>
-                <CardDescription>
-                  Already have your Groq API key? Generate your config file here.
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <ConfigGenerator />
-              </CardContent>
-            </Card>
-          </motion.div>
-        </div>
-      </section>
+        {/* Step 02 */}
+        <section className="lf-panel p-6 sm:p-7 space-y-4">
+          <div className="flex items-center gap-3">
+            <span className="font-mono text-[11px] text-[#22d3ee]">02</span>
+            <Key className="h-4 w-4 text-[#22d3ee]" />
+            <h2 className="text-[18px] font-medium text-[#f3f5f8]">Add Your Groq API Key (BYOK)</h2>
+          </div>
+          <p className="text-[14px] text-[#838a98]">
+            LocalFlow uses Groq Whisper for ~50× real-time cloud transcription. Keys are never stored on our servers — they travel only with your transcription request.
+          </p>
+          <ul className="space-y-2 text-[13.5px] text-[#b8bec9]">
+            <li className="flex items-start gap-2.5">
+              <CheckCircle2 className="h-4 w-4 text-[#34d399] mt-0.5 shrink-0" />
+              <span>
+                Create a free key at{" "}
+                <a
+                  href="https://console.groq.com/keys"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[#22d3ee] hover:underline inline-flex items-center gap-1"
+                >
+                  console.groq.com/keys
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              </span>
+            </li>
+            <li className="flex items-start gap-2.5">
+              <CheckCircle2 className="h-4 w-4 text-[#34d399] mt-0.5 shrink-0" />
+              <span>
+                Run <code className="font-mono text-[#f3f5f8]">localflow-agent --setup</code> or paste your key into the config generator below.
+              </span>
+            </li>
+          </ul>
+          <div className="pt-3 border-t border-white/[0.08]">
+            <ConfigGenerator />
+          </div>
+        </section>
 
-      {/* Hotkey reference */}
-      <section className="pb-20">
-        <div className="mx-auto max-w-3xl px-4 sm:px-6 lg:px-8">
-          <motion.div
-            variants={fadeInUp}
-            initial="hidden"
-            whileInView="visible"
-            viewport={{ once: true }}
-          >
-            <Card>
-              <CardHeader>
-                <CardTitle>Hotkey Reference</CardTitle>
-                <CardDescription>All the shortcuts you need at your fingertips</CardDescription>
-              </CardHeader>
-              <CardContent>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  {[
-                    { key: "Alt + L", desc: "Raw dictation — transcription only" },
-                    { key: "Alt + M", desc: "Outline/format dictation — structured output" },
-                    { key: "Alt + T", desc: "Toggle translation mode" },
-                    { key: "Alt + A", desc: "Voice agent — ask a question" },
-                    { key: "Alt + J", desc: "Format selected text" },
-                    { key: "Alt + N", desc: "Cleanup selected text" },
-                  ].map((item) => (
-                    <div
-                      key={item.key}
-                      className="flex items-center gap-3 p-3 rounded-lg bg-muted/50"
-                    >
-                      <kbd className="px-2 py-1 rounded bg-background border border-border text-xs font-mono font-medium shrink-0">
-                        {item.key}
-                      </kbd>
-                      <span className="text-sm text-muted-foreground">{item.desc}</span>
-                    </div>
-                  ))}
+        {/* Step 03 */}
+        <section className="lf-panel p-6 sm:p-7 space-y-4">
+          <div className="flex items-center gap-3">
+            <span className="font-mono text-[11px] text-[#22d3ee]">03</span>
+            <Terminal className="h-4 w-4 text-[#22d3ee]" />
+            <h2 className="text-[18px] font-medium text-[#f3f5f8]">Launch &amp; Customize</h2>
+          </div>
+          <p className="text-[14px] text-[#838a98]">
+            Open <strong className="text-[#f3f5f8]">LocalFlow</strong> from your Windows Start Menu or Linux app launcher (no terminal window). Wait for the compact vortex → emerald ready chime, then use any hotkey globally.
+          </p>
+          <div className="grid sm:grid-cols-2 gap-3 font-mono text-[12px]">
+            {[
+              { cmd: "localflow", desc: "Start GUI app + system tray" },
+              { cmd: "localflow-recover", desc: "Recovery Console (Explorer + copy path)" },
+              { cmd: "localflow-agent --color-picker", desc: "Customize all 4 pill ribbon chords" },
+              { cmd: "localflow-agent --diag", desc: "Verify audio device, deps & pill binary" },
+            ].map((item) => (
+              <div
+                key={item.cmd}
+                className="p-3.5 rounded-md bg-[#08090c] border border-white/[0.08] flex flex-col gap-1"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <code className="text-[#f3f5f8]">{item.cmd}</code>
+                  <CopyButton text={item.cmd} label="Copy" />
                 </div>
-              </CardContent>
-            </Card>
-          </motion.div>
-        </div>
-      </section>
+                <span className="text-[11.5px] text-[#838a98] font-sans">{item.desc}</span>
+              </div>
+            ))}
+          </div>
+        </section>
 
-      {/* Footer CTA */}
-      <section className="pb-20">
-        <div className="mx-auto max-w-3xl px-4 sm:px-6 lg:px-8 text-center">
-          <motion.div
-            variants={fadeInUp}
-            initial="hidden"
-            whileInView="visible"
-            viewport={{ once: true }}
+        {/* Hotkey Reference */}
+        <section className="lf-panel p-6 sm:p-7 space-y-4">
+          <h2 className="text-[18px] font-medium text-[#f3f5f8]">Hotkey Reference</h2>
+          <div className="grid gap-2.5 sm:grid-cols-2">
+            {HOTKEY_REF.map((item) => (
+              <div
+                key={item.key}
+                className="flex items-center gap-3 p-3 rounded-md bg-[#08090c] border border-white/[0.07]"
+              >
+                <kbd className="lf-kbd shrink-0">{item.key}</kbd>
+                <span className="text-[13px] text-[#838a98]">{item.desc}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <div className="pt-4 flex items-center justify-between border-t border-white/[0.08]">
+          <Link href="/" className="text-[13.5px] text-[#838a98] hover:text-[#f3f5f8] transition-colors">
+            ← Back to homepage
+          </Link>
+          <Link
+            href="/download"
+            className="inline-flex items-center gap-2 h-10 px-5 rounded-md bg-[#f3f5f8] hover:bg-white text-[#08090c] text-[13.5px] font-medium transition-colors"
           >
-            <p className="text-muted-foreground mb-4">
-              Ready to dictate anywhere? Install the agent and start talking.
-            </p>
-            <Link href="/download">
-              <Button size="lg" className="gap-2">
-                <Download className="h-4 w-4" />
-                Download Agent
-                <ArrowRight className="h-4 w-4" />
-              </Button>
-            </Link>
-          </motion.div>
+            Go to Download
+            <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
         </div>
-      </section>
+      </main>
     </div>
   );
 }

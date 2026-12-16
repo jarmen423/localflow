@@ -1,30 +1,39 @@
 import type { Metadata } from "next";
-import { Inter } from "next/font/google";
+import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { Toaster } from "sonner";
 
-const inter = Inter({
+const geist = Geist({
   subsets: ["latin"],
-  variable: "--font-inter",
+  variable: "--font-geist",
+  display: "swap",
+});
+
+const geistMono = Geist_Mono({
+  subsets: ["latin"],
+  variable: "--font-geist-mono",
+  display: "swap",
 });
 
 export const metadata: Metadata = {
-  title: "LocalFlow — Free AI Dictation for Everyone",
+  title: "LocalFlow — System-Wide AI Dictation, Read Aloud & Native GPU Pill",
   description:
-    "Speak naturally. Get perfectly formatted text instantly. LocalFlow is a free AI-powered dictation tool with global hotkeys, translation, and smart formatting.",
+    "Speak naturally, paste formatted text in any app, or highlight anything to hear it read aloud. Powered by a ~15 MB native Rust WebGPU Liquid Glass pill, global hotkeys, and zero-bloat local tools.",
   keywords: [
     "dictation",
     "speech-to-text",
+    "text-to-speech",
+    "read aloud",
     "voice typing",
     "AI dictation",
     "free dictation tool",
-    "voice transcription",
-    "productivity",
+    "WebGPU",
+    "Whisper",
   ],
   openGraph: {
-    title: "LocalFlow — Free AI Dictation for Everyone",
+    title: "LocalFlow — Speak naturally. Hear anything aloud.",
     description:
-      "Speak naturally. Get perfectly formatted text instantly. Free AI-powered dictation with global hotkeys.",
+      "System-wide AI dictation, highlight-to-speech, and a ~15 MB native Rust GPU pill. One install command, global hotkeys, 100% free.",
     type: "website",
   },
 };
@@ -36,7 +45,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className="dark" suppressHydrationWarning>
-      <body className={`${inter.variable} font-sans antialiased`}>
+      <body className={`${geist.variable} ${geistMono.variable} font-sans antialiased`}>
         {children}
         <Toaster
           position="bottom-right"

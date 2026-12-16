@@ -1,123 +1,182 @@
 "use client";
 
 import Link from "next/link";
-import { motion } from "framer-motion";
-import {
-  Download,
-  ArrowRight,
-  Sparkles,
-  Users,
-  Clock,
-  Star,
-  Shield,
-} from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { fadeInUp, staggerContainer } from "@/lib/animations";
+import { ArrowRight, Download } from "lucide-react";
+import { HERO_PILL_ORDER, PILL_MODES } from "@/lib/pill-chords";
+import { useWebGPUStage } from "./webgpu-stage";
 
-function Hero() {
+const SPECS = [
+  { value: "~15 MB", label: "Native Rust wgpu pill" },
+  { value: "50×", label: "Real-time Whisper STT" },
+  { value: "0 MB", label: "Idle UI (localhost HTML)" },
+  { value: "$0 / MIT", label: "Free, BYOK or local" },
+];
+
+export default function HeroSection() {
+  const {
+    backend,
+    mode,
+    setMode,
+    slotRef,
+    onSlotPointerMove,
+    onSlotPointerLeave,
+    onSlotPointerDown,
+    onSlotPointerUp,
+    scrollToHash,
+  } = useWebGPUStage();
+
+  const activeSpec = PILL_MODES[mode];
+  const backendLabel =
+    backend === "webgpu"
+      ? "WEBGPU · RGBA16F"
+      : backend === "webgl2"
+      ? "WEBGL2"
+      : "WGSL";
+
   return (
-    <section className="relative pt-32 pb-20 md:pt-48 md:pb-32 overflow-hidden">
-      <div className="absolute inset-0 pointer-events-none">
-        <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[800px] h-[600px] bg-primary/5 rounded-full blur-3xl" />
-        <div className="absolute top-20 right-0 w-[400px] h-[400px] bg-purple-500/5 rounded-full blur-3xl" />
-      </div>
+    <section id="hero" className="relative pt-24 pb-16 sm:pt-32 sm:pb-24">
+      <div className="mx-auto max-w-[1160px] px-5 sm:px-8">
+        <div className="max-w-3xl mx-auto text-center">
+          {/* Uppercase mono slate line (overcrank / ytr lineage) */}
+          <div data-hero-enter className="mb-6 flex justify-center">
+            <Link
+              href="/changelog"
+              className="lf-slate hover:text-[#f3f5f8] transition-colors"
+            >
+              <span className="text-[#34d399]">v1.1.0</span>
+              <span>Windows · macOS · Linux</span>
+              <span>Native GPU Pill + Read Aloud</span>
+              <span className="text-[#22d3ee]">{backendLabel}</span>
+            </Link>
+          </div>
 
-      <div className="relative mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <motion.div
-          className="text-center max-w-3xl mx-auto"
-          initial="hidden"
-          animate="visible"
-          variants={staggerContainer}
-        >
-          <motion.div variants={fadeInUp} className="mb-4 flex flex-col sm:flex-row items-center justify-center gap-2">
-            <span className="inline-flex items-center gap-2 rounded-full bg-primary/10 border border-primary/20 px-4 py-1.5 text-sm font-medium text-primary">
-              <Sparkles className="h-4 w-4" />
-              New in v1.0.1 — Auto-mute music & videos while you dictate
-            </span>
-          </motion.div>
-          <motion.div variants={fadeInUp} className="mb-6">
-            <span className="inline-flex items-center gap-2 rounded-full bg-muted border border-border px-4 py-1.5 text-xs font-medium text-muted-foreground">
-              100% Free — No signup required
-            </span>
-          </motion.div>
-
-          <motion.h1
-            variants={fadeInUp}
-            className="text-4xl md:text-6xl lg:text-7xl font-bold tracking-tight mb-6"
+          <h1
+            data-hero-enter
+            className="text-[clamp(38px,5.8vw,72px)] font-semibold tracking-[-0.038em] leading-[1.02] text-[#f3f5f8] [text-wrap:balance]"
           >
             Speak naturally.
             <br />
-            <span className="gradient-text">Get perfect text.</span>
-          </motion.h1>
+            <span className="text-[#838a98]">Hear anything aloud.</span>
+          </h1>
 
-          <motion.p
-            variants={fadeInUp}
-            className="text-lg md:text-xl text-muted-foreground mb-10 max-w-2xl mx-auto leading-relaxed"
+          <p
+            data-hero-enter
+            className="mt-6 text-[16.5px] sm:text-[18px] leading-[1.6] text-[#b8bec9] max-w-[580px] mx-auto [text-wrap:pretty]"
           >
-            LocalFlow is the fastest way to turn your voice into beautifully formatted text.
-            One installer, global hotkeys, AI-powered refinement — works offline, completely free.
-          </motion.p>
+            System-wide AI dictation, highlight-to-speech, and a ~15&nbsp;MB native
+            Rust Liquid Glass pill. Global hotkeys in every app — one command to
+            install, zero subscription.
+          </p>
 
-          <motion.div variants={fadeInUp} className="flex flex-col sm:flex-row items-center justify-center gap-4">
-            <Link href="/download">
-              <Button size="lg" className="gap-2 text-base px-8 h-12">
-                <Download className="h-4 w-4" />
-                Download for Desktop
-              </Button>
+          <div
+            data-hero-enter
+            className="mt-8 flex flex-wrap items-center justify-center gap-3"
+          >
+            <a
+              href="#install"
+              onClick={(e) => {
+                e.preventDefault();
+                scrollToHash("install");
+              }}
+              className="inline-flex items-center gap-2 h-11 px-6 rounded-md bg-[#f3f5f8] hover:bg-white text-[#08090c] text-[14.5px] font-medium transition-colors"
+            >
+              <Download className="h-4 w-4" />
+              Install Desktop App
+            </a>
+            <Link
+              href="/setup"
+              className="inline-flex items-center gap-2 h-11 px-5 rounded-md border border-white/[0.14] hover:border-white/[0.28] bg-[#0e1015]/60 text-[#f3f5f8] text-[14.5px] font-medium backdrop-blur-sm transition-colors"
+            >
+              Setup Guide
+              <ArrowRight className="h-4 w-4 text-[#838a98]" />
             </Link>
-            <Link href="/signup">
-              <Button size="lg" variant="outline" className="gap-2 text-base px-8 h-12">
-                Create Free Account
-                <ArrowRight className="h-4 w-4" />
-              </Button>
-            </Link>
-          </motion.div>
+          </div>
+        </div>
 
-          <motion.p variants={fadeInUp} className="mt-4 text-xs text-muted-foreground">
-            Works on Windows, macOS, and Linux. No account needed to install. No subscription. No limits.
-          </motion.p>
-        </motion.div>
-      </div>
-    </section>
-  );
-}
+        {/* Live Interactive WebGPU Liquid Glass Pill Stage Slot */}
+        <div data-hero-enter className="mt-12 sm:mt-16 max-w-2xl mx-auto">
+          {/* Transparent hit-target locked pixel-for-pixel to the WebGPU SDF pill */}
+          <div
+            ref={slotRef}
+            id="lf-pill-slot"
+            onPointerMove={onSlotPointerMove}
+            onPointerLeave={onSlotPointerLeave}
+            onPointerDown={onSlotPointerDown}
+            onPointerUp={onSlotPointerUp}
+            className={`relative h-[132px] sm:h-[148px] w-full flex items-center justify-center select-none ${
+              mode === "speaking" ? "cursor-pointer" : "cursor-default"
+            }`}
+            role="img"
+            aria-label={`Live WebGPU Liquid Glass pill preview in ${activeSpec.label} state`}
+          >
+            <span className="sr-only">{activeSpec.caption}</span>
+          </div>
 
-function SocialProof() {
-  const stats = [
-    { icon: Users, value: "10,000+", label: "Active users" },
-    { icon: Clock, value: "50x", label: "Faster than typing" },
-    { icon: Star, value: "4.9/5", label: "User rating" },
-    { icon: Shield, value: "$0", label: "Free forever" },
-  ];
+          {/* Minimal state switcher directly below the live GPU pill */}
+          <div className="flex flex-col items-center gap-3">
+            <div
+              className="inline-flex flex-wrap items-center justify-center gap-1 p-1 rounded-lg border border-white/[0.08] bg-[#0e1015]/75 backdrop-blur-md"
+              role="tablist"
+              aria-label="Preview pill shader states"
+            >
+              {HERO_PILL_ORDER.map((id) => {
+                const spec = PILL_MODES[id];
+                const active = mode === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setMode(id)}
+                    className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-md font-mono text-[11.5px] transition-colors ${
+                      active
+                        ? "bg-white/[0.10] text-[#f3f5f8]"
+                        : "text-[#838a98] hover:text-[#d5dbe6]"
+                    }`}
+                  >
+                    <span
+                      className="h-1.5 w-1.5 rounded-full"
+                      style={{
+                        backgroundColor: spec.accentHex,
+                        opacity: active ? 1 : 0.45,
+                      }}
+                    />
+                    {spec.label}
+                  </button>
+                );
+              })}
+            </div>
 
-  return (
-    <section className="py-12 border-y border-border/50 bg-muted/20">
-      <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <motion.div
-          className="grid grid-cols-2 md:grid-cols-4 gap-8"
-          initial="hidden"
-          whileInView="visible"
-          viewport={{ once: true, margin: "-50px" }}
-          variants={staggerContainer}
+            <div className="flex flex-col items-center gap-0.5 text-center font-mono text-[11.5px] text-[#838a98]">
+              <span className="text-[#f3f5f8]/90">{activeSpec.hotkey}</span>
+              <span>{activeSpec.caption}</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Architectural 4-column engineering spec bar */}
+        <div
+          data-reveal
+          className="mt-16 sm:mt-20 grid grid-cols-2 md:grid-cols-4 border-y border-white/[0.08] bg-[#08090c]/55 backdrop-blur-sm"
         >
-          {stats.map((stat) => (
-            <motion.div key={stat.label} variants={fadeInUp} className="text-center">
-              <stat.icon className="h-6 w-6 text-primary mx-auto mb-3" />
-              <div className="text-2xl md:text-3xl font-bold">{stat.value}</div>
-              <div className="text-sm text-muted-foreground mt-1">{stat.label}</div>
-            </motion.div>
+          {SPECS.map((spec, idx) => (
+            <div
+              key={spec.label}
+              className={`py-6 px-4 sm:px-6 text-center md:text-left ${
+                idx > 0 ? "md:border-l md:border-white/[0.08]" : ""
+              } ${idx >= 2 ? "border-t border-white/[0.08] md:border-t-0" : ""} ${
+                idx % 2 === 1 ? "border-l border-white/[0.08] md:border-l" : ""
+              }`}
+            >
+              <div className="font-mono text-[22px] sm:text-[26px] font-medium tracking-[-0.03em] text-[#f3f5f8] tabular-nums">
+                {spec.value}
+              </div>
+              <div className="mt-1 text-[12.5px] text-[#838a98]">{spec.label}</div>
+            </div>
           ))}
-        </motion.div>
+        </div>
       </div>
     </section>
-  );
-}
-
-export default function HeroSection() {
-  return (
-    <>
-      <Hero />
-      <SocialProof />
-    </>
   );
 }

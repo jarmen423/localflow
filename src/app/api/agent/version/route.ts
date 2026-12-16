@@ -3,8 +3,9 @@ import { readFileSync, existsSync } from "fs";
 import { join } from "path";
 
 const CHANGELOG_HEADLINE =
-  "v1.0.1: Auto-mute system audio while dictating (Windows). Restored on stop. " +
-  "New Alt+. toggle dictation hotkey. Updated install scripts.";
+  "v1.1.0: Native Rust wgpu Liquid Glass pill (prebuilt binaries for Win/Linux/macOS), " +
+  "highlight-to-speech (Alt+R + hover timeline scrubber), Start Menu / desktop app + system tray, " +
+  "localhost ribbon color picker, and upgraded Recovery Console (Copy audio path & Open in Explorer).";
 
 export async function GET() {
   try {
@@ -26,6 +27,6 @@ export async function GET() {
     }
     return NextResponse.json({ success: true, version, changelog });
   } catch {
-    return NextResponse.json({ success: true, version: "1.0.1", changelog: CHANGELOG_HEADLINE });
+    return NextResponse.json({ success: true, version: "1.1.0", changelog: CHANGELOG_HEADLINE });
   }
 }
